@@ -17,6 +17,9 @@ import {
   ThumbsUp,
   Plus,
   Lock,
+  Fingerprint,
+  RefreshCw,
+  Activity,
 } from 'lucide-react';
 import {
   addDownloads,
@@ -27,6 +30,7 @@ import {
   getFfmpegStatus,
   getPlayUrl,
   getSeriesDetail,
+  rotateDeviceFingerprint,
   transcodeEpisodeH264,
 } from '../lib/api';
 import {
@@ -40,7 +44,14 @@ import {
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
 
-export default function PlayerModal({ drama, isFavorited, onToggleFavorite, onSeriesSeen, onClose }) {
+export default function PlayerModal({
+  drama,
+  isFavorited,
+  onToggleFavorite,
+  onSeriesSeen,
+  onOpenDiagnostics,
+  onClose,
+}) {
   const [detail, setDetail] = useState(null);
   const [loadingDetail, setLoadingDetail] = useState(true);
   const [currentEp, setCurrentEp] = useState(null);
@@ -70,6 +81,7 @@ export default function PlayerModal({ drama, isFavorited, onToggleFavorite, onSe
   const [fitMode, setFitMode] = useState(() => getSeriesFitMode(drama.series_id));
   const [pinned, setPinned] = useState(false);
   const [isPlaying, setIsPlaying] = useState(true);
+  const [rotatingFp, setRotatingFp] = useState(false);
 
   const videoRef = useRef(null);
   const stageRef = useRef(null);
@@ -379,6 +391,20 @@ export default function PlayerModal({ drama, isFavorited, onToggleFavorite, onSe
     }
   };
 
+  const handleRotateAndRetry = async () => {
+    if (rotatingFp || !detail || !currentEp) return;
+    setRotatingFp(true);
+    try {
+      const next = await rotateDeviceFingerprint();
+      showToast(`已切换至 ${next.brand} ${next.model}，正在重试...`);
+      await loadEpisode(detail.series_id, currentEp, 0);
+    } catch (err) {
+      showToast(String(err?.message || err));
+    } finally {
+      setRotatingFp(false);
+    }
+  };
+
   const handleDownloadCurrent = async () => {
     if (!detail || !currentEp) return;
     await addDownloads([{
@@ -504,7 +530,7 @@ export default function PlayerModal({ drama, isFavorited, onToggleFavorite, onSe
                 <button
                   onClick={() => runTranscode(detail.series_id, currentEp)}
                   disabled={transcoding}
-                  className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-500/30 disabled:opacity-50"
+                  className="inline-flex h-7 items-center justify-center gap-1 rounded bg-amber-500/20 px-2 text-[11px] leading-none text-amber-300 hover:bg-amber-500/30 disabled:opacity-50"
                 >
                   <Sparkles className="h-3 w-3" />
                   转码
@@ -512,7 +538,7 @@ export default function PlayerModal({ drama, isFavorited, onToggleFavorite, onSe
               )}
               <button
                 onClick={() => updatePref({ danmakuEnabled: !prefs.danmakuEnabled })}
-                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] ${
+                className={`inline-flex h-7 items-center justify-center gap-1 rounded px-2 text-[11px] leading-none ${
                   prefs.danmakuEnabled ? 'bg-primary/25 text-rose-200' : 'bg-white/10 text-white/60'
                 }`}
                 title="开关弹幕"
@@ -522,7 +548,7 @@ export default function PlayerModal({ drama, isFavorited, onToggleFavorite, onSe
               </button>
               <button
                 onClick={toggleFitMode}
-                className="inline-flex items-center gap-1 rounded bg-white/10 px-2 py-1 text-[11px] text-white/80 hover:bg-white/20"
+                className="inline-flex h-7 items-center justify-center gap-1 rounded bg-white/10 px-2 text-[11px] leading-none text-white/80 hover:bg-white/20"
                 title="切换画面模式（按剧记忆）"
               >
                 <Monitor className="h-3 w-3" />
@@ -530,14 +556,14 @@ export default function PlayerModal({ drama, isFavorited, onToggleFavorite, onSe
               </button>
               <button
                 onClick={togglePiP}
-                className="rounded bg-white/10 p-1.5 text-white/80 hover:bg-white/20"
+                className="inline-flex h-7 w-7 items-center justify-center rounded bg-white/10 text-white/80 hover:bg-white/20"
                 title="画中画"
               >
                 <PictureInPicture2 className="h-3.5 w-3.5" />
               </button>
               <button
                 onClick={togglePin}
-                className={`rounded p-1.5 hover:bg-white/20 ${pinned ? 'bg-primary/40 text-white' : 'bg-white/10 text-white/80'}`}
+                className={`inline-flex h-7 w-7 items-center justify-center rounded hover:bg-white/20 ${pinned ? 'bg-primary/40 text-white' : 'bg-white/10 text-white/80'}`}
                 title={pinned ? '取消置顶' : '窗口置顶'}
               >
                 {pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
@@ -547,7 +573,7 @@ export default function PlayerModal({ drama, isFavorited, onToggleFavorite, onSe
                   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
                   else stageRef.current?.requestFullscreen?.().catch(() => {});
                 }}
-                className="rounded bg-white/10 p-1.5 text-white/80 hover:bg-white/20"
+                className="inline-flex h-7 w-7 items-center justify-center rounded bg-white/10 text-white/80 hover:bg-white/20"
                 title="全屏 (F)"
               >
                 <Maximize2 className="h-3.5 w-3.5" />
@@ -555,14 +581,14 @@ export default function PlayerModal({ drama, isFavorited, onToggleFavorite, onSe
               <button
                 onClick={handleDownloadCurrent}
                 disabled={!currentEp}
-                className="rounded bg-white/10 p-1.5 text-white/80 hover:bg-white/20 disabled:opacity-40"
+                className="inline-flex h-7 w-7 items-center justify-center rounded bg-white/10 text-white/80 hover:bg-white/20 disabled:opacity-40"
                 title="下载本集"
               >
                 <Download className="h-3.5 w-3.5" />
               </button>
               <button
                 onClick={() => onToggleFavorite(detail || drama)}
-                className={`rounded p-1.5 transition-colors ${
+                className={`inline-flex h-7 w-7 items-center justify-center rounded transition-colors ${
                   isFavorited ? 'bg-primary text-white' : 'bg-white/10 text-white/80 hover:bg-white/20'
                 }`}
                 title={isFavorited ? '取消收藏' : '收藏'}
@@ -571,17 +597,17 @@ export default function PlayerModal({ drama, isFavorited, onToggleFavorite, onSe
               </button>
               <button
                 onClick={() => setAutoNext((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] ${
+                className={`inline-flex h-7 w-7 items-center justify-center rounded ${
                   autoNext ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white/10 text-white/60'
                 }`}
                 title="自动连播"
               >
-                <SkipForward className="h-3 w-3" />
+                <SkipForward className="h-3.5 w-3.5" />
               </button>
               <select
                 value={speed}
                 onChange={(e) => setSpeed(Number(e.target.value))}
-                className="rounded bg-white/10 px-1.5 py-1 text-[11px] text-white outline-none"
+                className="h-7 rounded bg-white/10 px-2 text-[11px] leading-none text-white outline-none hover:bg-white/20"
                 title="倍速 (S/D)"
               >
                 {SPEEDS.map((s) => (
@@ -612,9 +638,48 @@ export default function PlayerModal({ drama, isFavorited, onToggleFavorite, onSe
                 </span>
               </div>
             ) : error ? (
-              <div className="flex max-w-md flex-col items-center gap-2 px-6 text-center text-red-400">
-                <AlertCircle className="h-7 w-7" />
-                <p className="text-sm">{error}</p>
+              <div className="relative z-10 flex max-w-md flex-col items-center gap-3 rounded-2xl border border-white/10 bg-black/55 px-6 py-6 text-center backdrop-blur-md">
+                <AlertCircle className="h-7 w-7 text-red-400" />
+                <p className="text-sm text-red-300">{error}</p>
+                <p className="text-[11px] leading-relaxed text-white/60">
+                  切换设备指纹会同步轮换机型标识并清空受限缓存；如果当前网络 IP 也同时受限，请稍等片刻或切换网络/代理后再试。
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  {currentEp && detail && (
+                    <button
+                      type="button"
+                      onClick={handleRotateAndRetry}
+                      disabled={rotatingFp}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                    >
+                      {rotatingFp ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Fingerprint className="h-3.5 w-3.5" />}
+                      切换设备指纹
+                    </button>
+                  )}
+                  {currentEp && detail && (
+                    <button
+                      type="button"
+                      onClick={() => loadEpisode(detail.series_id, currentEp, 0)}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 text-xs text-white hover:bg-white/20"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      重试
+                    </button>
+                  )}
+                  {onOpenDiagnostics && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenDiagnostics();
+                      }}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 text-xs text-white hover:bg-white/20"
+                    >
+                      <Activity className="h-3.5 w-3.5" />
+                      播放诊断
+                    </button>
+                  )}
+                </div>
               </div>
             ) : playUrl ? (
               <>

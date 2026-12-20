@@ -13,14 +13,20 @@ import {
   Play,
   Loader2,
   Sparkles,
+  Activity,
+  UserCircle2,
+  ArrowUpCircle,
 } from 'lucide-react';
+import { checkForUpdates, getAccountStatus } from './lib/api';
 import { getFavorites, getPrefs, markFavoriteSeen, savePrefs, toggleFavorite } from './lib/storage';
+import AccountModal from './components/AccountModal.jsx';
 
 // 按路由懒加载，确保首屏冷启动极快
 const BrowsePage = lazy(() => import('./pages/BrowsePage.jsx'));
 const SearchPage = lazy(() => import('./pages/SearchPage.jsx'));
 const HistoryPage = lazy(() => import('./pages/HistoryPage.jsx'));
 const DownloadsPage = lazy(() => import('./pages/DownloadsPage.jsx'));
+const DiagnosticsPage = lazy(() => import('./pages/DiagnosticsPage.jsx'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage.jsx'));
 const PlayerModal = lazy(() => import('./pages/PlayerModal.jsx'));
 
@@ -42,7 +48,10 @@ const NAV_GROUPS = [
   },
   {
     title: '系统',
-    items: [{ id: 'settings', label: '偏好设置', icon: Settings }],
+    items: [
+      { id: 'diagnostics', label: '播放诊断', icon: Activity },
+      { id: 'settings', label: '偏好设置', icon: Settings },
+    ],
   },
 ];
 
@@ -52,6 +61,7 @@ const TAB_TITLE = {
   downloads: '下载管理',
   history: '观看记录',
   favorites: '我的收藏',
+  diagnostics: '播放诊断',
   settings: '偏好设置',
 };
 
@@ -87,6 +97,10 @@ export default function App() {
   const [prefs, setPrefs] = useState(() => getPrefs());
   const [selectedDrama, setSelectedDrama] = useState(null);
   const [favorites, setFavorites] = useState(() => getFavorites());
+  const [accountStatus, setAccountStatus] = useState({ signed_in: false, account: null, auth_source: '' });
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [syncVersion, setSyncVersion] = useState(0);
+  const [updateInfo, setUpdateInfo] = useState(null);
 
   useEffect(() => {
     applyThemeClass(prefs.theme);
@@ -96,6 +110,20 @@ export default function App() {
     mq.addEventListener?.('change', handler);
     return () => mq.removeEventListener?.('change', handler);
   }, [prefs.theme]);
+
+  useEffect(() => {
+    getAccountStatus()
+      .then((st) => setAccountStatus(st || { signed_in: false, account: null, auth_source: '' }))
+      .catch(() => {});
+    const timer = setTimeout(() => {
+      checkForUpdates()
+        .then((res) => {
+          if (res?.has_update) setUpdateInfo(res);
+        })
+        .catch(() => {});
+    }, 1800);
+    return () => clearTimeout(timer);
+  }, []);
 
   const handleUpdatePrefs = useCallback((patch) => {
     setPrefs(savePrefs(patch));
@@ -119,6 +147,11 @@ export default function App() {
 
   const handleSeriesSeen = useCallback((seriesId, episodeCount) => {
     setFavorites(markFavoriteSeen(seriesId, episodeCount));
+  }, []);
+
+  const handleDataSynced = useCallback(() => {
+    setFavorites(getFavorites());
+    setSyncVersion((v) => v + 1);
   }, []);
 
   const themeInfo = THEME_META[prefs.theme] || THEME_META.dark;
@@ -176,6 +209,9 @@ export default function App() {
                           {updatedFavCount}
                         </span>
                       )}
+                      {id === 'settings' && updateInfo?.has_update && (
+                        <span className="h-2 w-2 rounded-full bg-primary" title={`发现新版本 v${updateInfo.latest_version}`} />
+                      )}
                     </button>
                   );
                 })}
@@ -184,18 +220,36 @@ export default function App() {
           })}
         </nav>
 
-        <div className="mt-3 rounded-xl border border-border/70 bg-background/50 p-2">
+        <div className="mt-3 space-y-2">
           <button
-            onClick={cycleTheme}
-            className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
-            title="点击切换外观主题"
+            type="button"
+            onClick={() => setAccountOpen(true)}
+            className="flex w-full items-center gap-2 rounded-xl border border-border/70 bg-background/50 px-2.5 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-secondary"
           >
-            <span className="flex items-center gap-2">
-              <ThemeIcon className="h-3.5 w-3.5 text-primary" />
-              <span>{themeInfo.label}外观</span>
-            </span>
-            <Sparkles className="h-3 w-3 text-muted-foreground" />
+            <UserCircle2 className={`h-4 w-4 shrink-0 ${accountStatus?.signed_in ? 'text-emerald-500' : 'text-muted-foreground'}`} />
+            <div className="min-w-0 flex-1">
+              <div className="truncate">
+                {accountStatus?.signed_in && accountStatus.account ? accountStatus.account.nickname : '登录红果账号'}
+              </div>
+              <div className="text-[10px] text-muted-foreground">
+                {accountStatus?.signed_in ? '点击同步收藏与记录' : '同步云端追剧进度'}
+              </div>
+            </div>
           </button>
+
+          <div className="rounded-xl border border-border/70 bg-background/50 p-1.5">
+            <button
+              onClick={cycleTheme}
+              className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
+              title="点击切换外观主题"
+            >
+              <span className="flex items-center gap-2">
+                <ThemeIcon className="h-3.5 w-3.5 text-primary" />
+                <span>{themeInfo.label}外观</span>
+              </span>
+              <Sparkles className="h-3 w-3 text-muted-foreground" />
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -207,6 +261,16 @@ export default function App() {
             <h2 className="text-[14px] font-semibold tracking-tight">{TAB_TITLE[activeTab]}</h2>
           </div>
           <div className="flex items-center gap-2">
+            {updateInfo?.has_update && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15"
+              >
+                <ArrowUpCircle className="h-3.5 w-3.5" />
+                <span>发现新版本 v{updateInfo.latest_version}</span>
+              </button>
+            )}
             {activeTab !== 'search' && (
               <button
                 onClick={() => setActiveTab('search')}
@@ -244,20 +308,27 @@ export default function App() {
               <HistoryPage
                 mode={activeTab}
                 favorites={favorites}
+                syncVersion={syncVersion}
                 onFavoritesChange={setFavorites}
                 onSelectDrama={setSelectedDrama}
                 onToggleFavorite={handleToggleFavorite}
+                onOpenAccount={() => setAccountOpen(true)}
               />
             )}
             {activeTab === 'downloads' && <DownloadsPage />}
+            {activeTab === 'diagnostics' && <DiagnosticsPage />}
             {activeTab === 'settings' && (
-              <SettingsPage prefs={prefs} onUpdatePrefs={handleUpdatePrefs} />
+              <SettingsPage
+                prefs={prefs}
+                onUpdatePrefs={handleUpdatePrefs}
+                initialUpdateInfo={updateInfo}
+                onUpdateInfo={setUpdateInfo}
+              />
             )}
           </Suspense>
         </div>
       </main>
 
-      {/* 播放弹窗 */}
       {selectedDrama && (
         <Suspense fallback={null}>
           <PlayerModal
@@ -265,10 +336,19 @@ export default function App() {
             isFavorited={favoriteIds.has(selectedDrama.series_id)}
             onToggleFavorite={handleToggleFavorite}
             onSeriesSeen={handleSeriesSeen}
+            onOpenDiagnostics={() => setActiveTab('diagnostics')}
             onClose={() => setSelectedDrama(null)}
           />
         </Suspense>
       )}
+
+      <AccountModal
+        open={accountOpen}
+        status={accountStatus}
+        onClose={() => setAccountOpen(false)}
+        onStatusChange={setAccountStatus}
+        onDataSynced={handleDataSynced}
+      />
     </div>
   );
 }

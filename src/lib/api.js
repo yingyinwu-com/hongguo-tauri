@@ -186,3 +186,128 @@ export function clearTranscodeCache() {
   if (isTauri()) return tauriInvoke('cache_clear');
   return devPost('cache/clear');
 }
+
+export function clearAllMediaCache() {
+  if (isTauri()) return tauriInvoke('clear_all_media_cache');
+  return devPost('cache/clear');
+}
+
+export function getDeviceFingerprint() {
+  if (isTauri()) return tauriInvoke('get_device_fingerprint');
+  return Promise.resolve({
+    brand: '预览模式',
+    model: 'Browser',
+    os_version: 'Web',
+    device_id_masked: '未连接桌面端',
+    registered: false,
+    profile_index: 1,
+    profile_total: 6,
+  });
+}
+
+export function rotateDeviceFingerprint() {
+  if (isTauri()) return tauriInvoke('rotate_device_fingerprint');
+  return Promise.reject(new Error('切换设备指纹请在桌面客户端使用'));
+}
+
+export function runPlaybackDiagnostics() {
+  if (isTauri()) return tauriInvoke('run_playback_diagnostics');
+  return Promise.resolve({
+    checked_at: Date.now(),
+    overall: 'warn',
+    summary: '当前为网页预览模式，完整诊断请在桌面客户端运行',
+    advice: ['请在桌面客户端打开「播放诊断」以检测本机流媒体与多节点连通性。'],
+    fingerprint: {
+      brand: '预览模式',
+      model: 'Browser',
+      os_version: 'Web',
+      device_id_masked: '未连接桌面端',
+      registered: false,
+      profile_index: 1,
+      profile_total: 6,
+    },
+    proxy_detected: false,
+    proxy_summary: '预览模式下跳过本机代理检测',
+    cache_files: 0,
+    cache_bytes: 0,
+    items: [],
+  });
+}
+
+export function checkForUpdates() {
+  if (isTauri()) return tauriInvoke('check_for_updates');
+  return Promise.resolve({
+    current_version: '0.2.0',
+    latest_version: '0.2.0',
+    has_update: false,
+    release_notes: '',
+    published_at: '',
+    hit_source: '',
+    latency_ms: 0,
+    release_url: 'https://github.com/yingyinwu-com/hongguo-tauri/releases/latest',
+    download_urls: [],
+    sha256: '',
+    can_hot_update: false,
+    mirrors: [],
+  });
+}
+
+export function startHotUpdate() {
+  if (isTauri()) return tauriInvoke('start_hot_update');
+  return Promise.reject(new Error('热更新仅支持桌面客户端'));
+}
+
+export function getHotUpdateState() {
+  if (isTauri()) return tauriInvoke('get_hot_update_state');
+  return Promise.resolve({ status: 'idle', percent: 0, received_bytes: 0, total_bytes: 0, message: '', error: '' });
+}
+
+export function applyHotUpdate() {
+  if (isTauri()) return tauriInvoke('apply_hot_update');
+  return Promise.reject(new Error('热更新仅支持桌面客户端'));
+}
+
+export function getAccountStatus() {
+  if (isTauri()) return tauriInvoke('account_status');
+  return Promise.resolve({ signed_in: false, account: null, auth_source: '' });
+}
+
+export function logoutAccount() {
+  if (isTauri()) return tauriInvoke('account_logout');
+  return Promise.resolve({ signed_in: false, account: null, auth_source: '' });
+}
+
+export function startQrLogin() {
+  if (isTauri()) return tauriInvoke('account_qr_start');
+  return Promise.reject(new Error('账号登录请在桌面客户端使用'));
+}
+
+export function pollQrLogin(loginId) {
+  if (isTauri()) return tauriInvoke('account_qr_poll', { loginId });
+  return Promise.reject(new Error('账号登录请在桌面客户端使用'));
+}
+
+export function sendSmsCode(regionCode, phone) {
+  if (isTauri()) return tauriInvoke('account_sms_send', { regionCode, phone });
+  return Promise.reject(new Error('账号登录请在桌面客户端使用'));
+}
+
+export function loginWithSms(regionCode, phone, code) {
+  if (isTauri()) return tauriInvoke('account_sms_login', { regionCode, phone, code });
+  return Promise.reject(new Error('账号登录请在桌面客户端使用'));
+}
+
+export function verifySmsMfa() {
+  if (isTauri()) return tauriInvoke('account_sms_verify_mfa');
+  return Promise.reject(new Error('账号登录请在桌面客户端使用'));
+}
+
+export function pullCloudFavorites() {
+  if (isTauri()) return tauriInvoke('account_pull_favorites');
+  return Promise.reject(new Error('从账号拉取请在桌面客户端使用'));
+}
+
+export function pullCloudHistory() {
+  if (isTauri()) return tauriInvoke('account_pull_history');
+  return Promise.reject(new Error('从账号拉取请在桌面客户端使用'));
+}

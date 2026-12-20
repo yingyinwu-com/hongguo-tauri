@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::app_search::{get_device_identity, gzip_bytes, md5_bytes, now_ms, python_url_encode, sm3};
+use crate::app_search::{build_app_ua, get_device_identity, gzip_bytes, md5_bytes, now_ms, python_url_encode, sm3};
 use crate::hongguo::{EpisodeItem, PlayUrlResponse, SeriesDetailResponse};
 
 type Aes128CbcNoPad = cbc::Encryptor<aes::Aes128>;
@@ -22,9 +22,78 @@ const DETAIL_HOSTS: [&str; 3] = [
 const VIDEO_API: &str = "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/v1/";
 const VIDEO_TAB_API: &str = "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/";
 const PLAYER_API: &str = "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/player/v1";
-const VIDEO_UA: &str = "com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)";
-const APP_DETAIL_UA: &str = "com.phoenix.read/74532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)";
 const VIDEO_REFERER: &str = "https://novelquickapp.com/";
+
+#[derive(Debug, Clone)]
+pub struct QualityPref {
+    pub target: String,
+    pub allow_lower: bool,
+}
+
+impl Default for QualityPref {
+    fn default() -> Self {
+        Self {
+            target: "auto".to_string(),
+            allow_lower: true,
+        }
+    }
+}
+
+pub fn parse_target_quality(raw: &str) -> Option<u32> {
+    let t = raw.trim().to_ascii_lowercase();
+    match t.as_str() {
+        "1080" | "1080p" | "fhd" => Some(1080),
+        "720" | "720p" | "hd" => Some(720),
+        "540" | "540p" | "sd" => Some(540),
+        "480" | "480p" => Some(480),
+        "360" | "360p" => Some(360),
+        _ => None,
+    }
+}
+
+fn short_side_height(width: u32, height: u32, definition: &str) -> u32 {
+    if width > 0 && height > 0 {
+        return width.min(height);
+    }
+    if height > 0 {
+        return height;
+    }
+    if width > 0 {
+        return width;
+    }
+    let d = definition.to_ascii_lowercase();
+    if d.contains("1080") {
+        1080
+    } else if d.contains("720") {
+        720
+    } else if d.contains("540") {
+        540
+    } else if d.contains("480") {
+        480
+    } else if d.contains("360") {
+        360
+    } else {
+        0
+    }
+}
+
+fn quality_label_from_height(h: u32) -> String {
+    if h >= 1080 {
+        "1080p".to_string()
+    } else if h >= 720 {
+        "720p".to_string()
+    } else if h >= 540 {
+        "540p".to_string()
+    } else if h >= 480 {
+        "480p".to_string()
+    } else if h >= 360 {
+        "360p".to_string()
+    } else if h > 0 {
+        format!("{h}p")
+    } else {
+        String::new()
+    }
+}
 
 const LICENSE_ID: u64 = 1611921764;
 const SIGN_KEY_HEX: &str = "fc78e0a9657a0c748ce51559903ccf03510e51d3cff232d71343e88a321c5304";
@@ -281,6 +350,8 @@ pub async fn fetch_app_episode_list(series_id: &str) -> Result<SeriesDetailRespo
         return Err("无效的剧集 ID".to_string());
     }
     let identity = get_device_identity().await?;
+    let profile = identity.profile;
+    let detail_ua = build_app_ua(&profile, "74532", true);
     let payload = serde_json::to_vec(&json!({
         "series_id": sid,
         "biz_param": {
@@ -312,10 +383,10 @@ pub async fn fetch_app_episode_list(series_id: &str) -> Result<SeriesDetailRespo
             ("ssmix", "a".into()),
             ("channel", "update_64".into()),
             ("device_platform", "android".into()),
-            ("device_type", "25053RT47C".into()),
-            ("device_brand", "Redmi".into()),
-            ("os_version", "16".into()),
-            ("os_api", "36".into()),
+            ("device_type", profile.device_model.into()),
+            ("device_brand", profile.device_brand.into()),
+            ("os_version", profile.os_version.into()),
+            ("os_api", profile.os_api.to_string()),
             ("ac", "wifi".into()),
             ("language", "zh".into()),
             ("host_abi", "arm64-v8a".into()),
@@ -331,7 +402,7 @@ pub async fn fetch_app_episode_list(series_id: &str) -> Result<SeriesDetailRespo
 
         let resp = match playback_client()
             .post(&url)
-            .header("User-Agent", APP_DETAIL_UA)
+            .header("User-Agent", &detail_ua)
             .header("Accept", "application/json; charset=utf-8,application/x-protobuf")
             .header("Content-Type", "application/json; charset=UTF-8")
             .header("Content-Encoding", "gzip")
@@ -508,14 +579,23 @@ fn is_truthy_encrypt(v: &Value) -> bool {
     }
 }
 
-fn pick_video_from_model(model: &Value, vid: &str) -> Option<PlayUrlResponse> {
-    let vlist_val = model.get("video_list")?;
+struct VideoCandidate {
+    resp: PlayUrlResponse,
+    short_height: u32,
+    is_h264: bool,
+    is_plain: bool,
+}
+
+fn pick_video_from_model_with_pref(model: &Value, vid: &str, pref: &QualityPref) -> Result<Option<PlayUrlResponse>, String> {
+    let Some(vlist_val) = model.get("video_list") else {
+        return Ok(None);
+    };
     let items: Vec<&Value> = if let Some(arr) = vlist_val.as_array() {
         arr.iter().collect()
     } else if let Some(obj) = vlist_val.as_object() {
         obj.values().collect()
     } else {
-        return None;
+        return Ok(None);
     };
     let key_seed = model
         .get("key_seed")
@@ -523,10 +603,7 @@ fn pick_video_from_model(model: &Value, vid: &str) -> Option<PlayUrlResponse> {
         .unwrap_or("")
         .trim();
 
-    let mut best_url = String::new();
-    let mut best_codec = String::new();
-    let mut best_spade: Option<String> = None;
-    let mut best_rank: i32 = -1;
+    let mut candidates_out: Vec<VideoCandidate> = Vec::new();
 
     for item in items {
         let codec_raw = item
@@ -535,7 +612,6 @@ fn pick_video_from_model(model: &Value, vid: &str) -> Option<PlayUrlResponse> {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_lowercase();
-        // 桌面端不支持 bytevc2
         if codec_raw.contains("bytevc2") {
             continue;
         }
@@ -566,11 +642,11 @@ fn pick_video_from_model(model: &Value, vid: &str) -> Option<PlayUrlResponse> {
             }
         }
 
-        let mut candidates: Vec<&str> = Vec::new();
+        let mut url_candidates: Vec<&str> = Vec::new();
         for k in ["main_url", "backup_url", "backup_url_1"] {
             if let Some(s) = item.get(k).and_then(|v| v.as_str()) {
                 if !s.trim().is_empty() {
-                    candidates.push(s.trim());
+                    url_candidates.push(s.trim());
                 }
             }
         }
@@ -578,14 +654,14 @@ fn pick_video_from_model(model: &Value, vid: &str) -> Option<PlayUrlResponse> {
             for v in arr {
                 if let Some(s) = v.as_str() {
                     if !s.trim().is_empty() {
-                        candidates.push(s.trim());
+                        url_candidates.push(s.trim());
                     }
                 }
             }
         }
 
         let mut resolved_url = String::new();
-        for cand in candidates {
+        for cand in url_candidates {
             let decoded = if !key_seed.is_empty() {
                 match crate::mp4_decrypt::decrypt_spade_url(cand, key_seed) {
                     Ok(u) => u,
@@ -616,82 +692,150 @@ fn pick_video_from_model(model: &Value, vid: &str) -> Option<PlayUrlResponse> {
             continue;
         }
 
+        let width = item
+            .get("vwidth")
+            .or_else(|| item.get("width"))
+            .or_else(|| item.pointer("/video_meta/vwidth"))
+            .or_else(|| item.pointer("/video_meta/width"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
         let height = item
             .get("vheight")
             .or_else(|| item.get("height"))
             .or_else(|| item.pointer("/video_meta/vheight"))
             .or_else(|| item.pointer("/video_meta/height"))
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0) as i32;
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
+        let definition = item
+            .get("definition")
+            .or_else(|| item.pointer("/video_meta/definition"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
 
-        // 优先级：明文 H.264 > 加密 H.264 > 明文 HEVC > 加密 HEVC，同档位优先较高分辨率
-        let tier = match (is_h264, spade_a.is_none()) {
+        let short_h = short_side_height(width, height, &definition);
+        let q_label = if !definition.is_empty() {
+            definition.clone()
+        } else {
+            quality_label_from_height(short_h)
+        };
+        let is_plain = spade_a.is_none();
+        let has_spade = spade_a.is_some();
+
+        candidates_out.push(VideoCandidate {
+            resp: PlayUrlResponse {
+                success: true,
+                url: resolved_url,
+                vid: vid.to_string(),
+                source: "app".to_string(),
+                codec: if is_h264 {
+                    "h264".to_string()
+                } else if is_hevc {
+                    "hevc".to_string()
+                } else {
+                    codec_raw
+                },
+                has_spade_a: has_spade,
+                referer: VIDEO_REFERER.to_string(),
+                spade_a,
+                local_path: None,
+                width,
+                height,
+                definition,
+                quality_label: q_label,
+            },
+            short_height: short_h,
+            is_h264,
+            is_plain,
+        });
+    }
+
+    if candidates_out.is_empty() {
+        return Ok(None);
+    }
+
+    let score = |c: &VideoCandidate| -> i64 {
+        let tier = match (c.is_h264, c.is_plain) {
             (true, true) => 40_000,
             (true, false) => 30_000,
             (false, true) => 20_000,
             (false, false) => 10_000,
         };
-        let rank = tier + height.clamp(0, 9999);
-        if rank > best_rank {
-            best_rank = rank;
-            best_url = resolved_url;
-            best_codec = if is_h264 {
-                "h264".to_string()
-            } else if is_hevc {
-                "hevc".to_string()
+        tier + c.short_height.min(9999) as i64
+    };
+
+    if let Some(target_h) = parse_target_quality(&pref.target) {
+        let mut qualified: Vec<&VideoCandidate> = candidates_out
+            .iter()
+            .filter(|c| c.short_height >= target_h)
+            .collect();
+        if !qualified.is_empty() {
+            qualified.sort_by_key(|c| {
+                (
+                    std::cmp::Reverse(if c.is_h264 { 2 } else { 0 } + if c.is_plain { 1 } else { 0 }),
+                    c.short_height,
+                )
+            });
+            return Ok(Some(qualified[0].resp.clone()));
+        }
+        if !pref.allow_lower {
+            let max_h = candidates_out.iter().map(|c| c.short_height).max().unwrap_or(0);
+            let max_label = if max_h > 0 {
+                quality_label_from_height(max_h)
             } else {
-                codec_raw
+                "未知画质".to_string()
             };
-            best_spade = spade_a;
+            return Err(format!(
+                "STRICT_QUALITY:未获取到 {}p 及以上画质（当前最高 {}），已关闭自动降级，未落盘低画质文件",
+                target_h, max_label
+            ));
         }
     }
 
-    if best_url.is_empty() {
-        None
-    } else {
-        let has_spade = best_spade.is_some();
-        Some(PlayUrlResponse {
-            success: true,
-            url: best_url,
-            vid: vid.to_string(),
-            source: "app".to_string(),
-            codec: best_codec,
-            has_spade_a: has_spade,
-            referer: VIDEO_REFERER.to_string(),
-            spade_a: best_spade,
-            local_path: None,
-        })
-    }
+    candidates_out.sort_by_key(|c| std::cmp::Reverse(score(c)));
+    Ok(Some(candidates_out[0].resp.clone()))
 }
 
 pub async fn fetch_app_play_url(vid: &str) -> Result<PlayUrlResponse, String> {
+    fetch_app_play_url_with_pref(vid, &QualityPref::default()).await
+}
+
+pub async fn fetch_app_play_url_with_pref(vid: &str, pref: &QualityPref) -> Result<PlayUrlResponse, String> {
     let vid = vid.trim();
     if vid.is_empty() || !vid.chars().all(|c| c.is_ascii_digit()) {
         return Err("无效的分集 ID".to_string());
     }
 
-    // 最多 2 轮：第 1 轮使用当前设备身份；若全部域名/接口失败（常见于单设备频控），
-    // 自动清空并轮换全新匿名设备指纹后重试第 2 轮。
-    let mut last_err = String::from("App 端未获取到该集播放直链");
+    let mut last_err = String::new();
     for attempt in 0..2 {
         if attempt == 1 {
-            crate::app_search::clear_device_identity();
+            crate::app_search::rotate_profile_and_clear_identity();
             tokio::time::sleep(Duration::from_millis(260)).await;
         }
-        match fetch_app_play_url_once(vid).await {
+        match fetch_app_play_url_once(vid, pref).await {
             Ok(res) => return Ok(res),
             Err(e) => {
+                if e.starts_with("STRICT_QUALITY:") {
+                    return Err(e.trim_start_matches("STRICT_QUALITY:").to_string());
+                }
                 last_err = e;
             }
         }
     }
-    Err(last_err)
+    if last_err.starts_with("STRICT_QUALITY:") {
+        Err(last_err.trim_start_matches("STRICT_QUALITY:").to_string())
+    } else {
+        Err("未获取到该集播放直链，可点击「切换设备指纹」重试；若当前 IP 也同时受限，请稍等片刻或切换网络/代理后再试。".to_string())
+    }
 }
 
-async fn fetch_app_play_url_once(vid: &str) -> Result<PlayUrlResponse, String> {
+async fn fetch_app_play_url_once(vid: &str, pref: &QualityPref) -> Result<PlayUrlResponse, String> {
     let identity = get_device_identity().await?;
+    let profile = identity.profile;
+    let video_ua = build_app_ua(&profile, "71332", true);
+    let mut strict_quality_err: Option<String> = None;
 
-    // 1. 优先走 video_tab GET 接口（player 签名族，可稳定获取全集直链）
     for host in DETAIL_HOSTS {
         let ticket = now_ms();
         let ts = ticket / 1000;
@@ -700,10 +844,12 @@ async fn fetch_app_play_url_once(vid: &str) -> Result<PlayUrlResponse, String> {
             ("app_name", "novelread".into()),
             ("version_code", "74332".into()),
             ("version_name", "7.4.3.32".into()),
-            ("channel", "vivo_8662_64".into()),
+            ("channel", "update_64".into()),
             ("device_platform", "android".into()),
-            ("device_type", "PGT-AN10".into()),
-            ("os_version", "12".into()),
+            ("device_type", profile.device_model.into()),
+            ("device_brand", profile.device_brand.into()),
+            ("os_version", profile.os_version.into()),
+            ("os_api", profile.os_api.to_string()),
             ("update_version_code", "74332".into()),
             ("iid", identity.iid.clone()),
             ("cdid", identity.cdid.clone()),
@@ -727,7 +873,7 @@ async fn fetch_app_play_url_once(vid: &str) -> Result<PlayUrlResponse, String> {
 
         let resp = match playback_client()
             .get(&url)
-            .header("User-Agent", VIDEO_UA)
+            .header("User-Agent", &video_ua)
             .header("Accept", "application/json; charset=utf-8,application/x-protobuf")
             .header("x-ss-req-ticket", ticket.to_string())
             .header("sdk-version", "2")
@@ -747,12 +893,15 @@ async fn fetch_app_play_url_once(vid: &str) -> Result<PlayUrlResponse, String> {
             Ok(v) => v,
             Err(_) => continue,
         };
-        if let Some(res) = extract_play_from_outer(&outer, vid).await {
-            return Ok(res);
+        match extract_play_from_outer(&outer, vid, pref, &video_ua).await {
+            Ok(Some(res)) => return Ok(res),
+            Ok(None) => {}
+            Err(e) => {
+                strict_quality_err = Some(e);
+            }
         }
     }
 
-    // 2. 回退到 POST player / video_model 接口
     let payload = serde_json::to_vec(&json!({
         "biz_param": {
             "detail_page_version": 0,
@@ -780,10 +929,12 @@ async fn fetch_app_play_url_once(vid: &str) -> Result<PlayUrlResponse, String> {
             ("app_name", "novelread".into()),
             ("version_code", "74332".into()),
             ("version_name", "7.4.3.32".into()),
-            ("channel", "vivo_8662_64".into()),
+            ("channel", "update_64".into()),
             ("device_platform", "android".into()),
-            ("device_type", "PGT-AN10".into()),
-            ("os_version", "12".into()),
+            ("device_type", profile.device_model.into()),
+            ("device_brand", profile.device_brand.into()),
+            ("os_version", profile.os_version.into()),
+            ("os_api", profile.os_api.to_string()),
             ("update_version_code", "74332".into()),
             ("iid", identity.iid.clone()),
             ("cdid", identity.cdid.clone()),
@@ -797,7 +948,7 @@ async fn fetch_app_play_url_once(vid: &str) -> Result<PlayUrlResponse, String> {
 
         let resp = match playback_client()
             .post(&url)
-            .header("User-Agent", VIDEO_UA)
+            .header("User-Agent", &video_ua)
             .header("Accept", "application/json; charset=utf-8,application/x-protobuf")
             .header("Content-Type", "application/json; charset=UTF-8")
             .header("Content-Encoding", "gzip")
@@ -821,15 +972,22 @@ async fn fetch_app_play_url_once(vid: &str) -> Result<PlayUrlResponse, String> {
             Ok(v) => v,
             Err(_) => continue,
         };
-        if let Some(res) = extract_play_from_outer(&outer, vid).await {
-            return Ok(res);
+        match extract_play_from_outer(&outer, vid, pref, &video_ua).await {
+            Ok(Some(res)) => return Ok(res),
+            Ok(None) => {}
+            Err(e) => {
+                strict_quality_err = Some(e);
+            }
         }
     }
 
+    if let Some(err) = strict_quality_err {
+        return Err(err);
+    }
     Err("App 端未获取到该集播放直链".to_string())
 }
 
-async fn extract_play_from_outer(outer: &Value, vid: &str) -> Option<PlayUrlResponse> {
+async fn extract_play_from_outer(outer: &Value, vid: &str, pref: &QualityPref, video_ua: &str) -> Result<Option<PlayUrlResponse>, String> {
     let model_val = outer
         .pointer(&format!("/data/video_model_data/{vid}/video_model"))
         .or_else(|| outer.pointer(&format!("/data/{vid}/video_model")))
@@ -842,15 +1000,23 @@ async fn extract_play_from_outer(outer: &Value, vid: &str) -> Option<PlayUrlResp
         Some(v) => Some(v.clone()),
         None => None,
     };
-    let m = model_obj?;
-    let inline_res = pick_video_from_model(&m, vid);
+    let Some(m) = model_obj else {
+        return Ok(None);
+    };
+    let mut last_strict_err: Option<String> = None;
+    let inline_res = match pick_video_from_model_with_pref(&m, vid, pref) {
+        Ok(r) => r,
+        Err(e) => {
+            last_strict_err = Some(e);
+            None
+        }
+    };
     if let Some(ref res) = inline_res {
-        if res.codec == "h264" && res.spade_a.is_none() {
-            return Some(res.clone());
+        if res.codec == "h264" && res.spade_a.is_none() && parse_target_quality(&pref.target).is_none() {
+            return Ok(Some(res.clone()));
         }
     }
     if let Some(fb_url) = m.get("fallback_api").and_then(extract_fallback_url) {
-        // 先尝试 H.264，再尝试 codec_type=1，确保无重复 query 参数
         let mut candidates = Vec::new();
         if let Some(u) = replace_query_params(&fb_url, &[("codec_type", "0"), ("force_codec", "h264")]) {
             candidates.push(u);
@@ -862,15 +1028,21 @@ async fn extract_play_from_outer(outer: &Value, vid: &str) -> Option<PlayUrlResp
         for cand in candidates {
             if let Ok(fb_resp) = playback_client()
                 .get(&cand)
-                .header("User-Agent", VIDEO_UA)
+                .header("User-Agent", video_ua)
                 .send()
                 .await
             {
                 if let Ok(fb_json) = fb_resp.json::<Value>().await {
                     if let Some(info) = fb_json.pointer("/video_info/data") {
-                        if let Some(res) = pick_video_from_model(info, vid) {
-                            if res.codec == "h264" || inline_res.is_none() {
-                                return Some(res);
+                        match pick_video_from_model_with_pref(info, vid, pref) {
+                            Ok(Some(res)) => {
+                                if res.codec == "h264" || inline_res.is_none() {
+                                    return Ok(Some(res));
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                last_strict_err = Some(e);
                             }
                         }
                     }
@@ -878,7 +1050,13 @@ async fn extract_play_from_outer(outer: &Value, vid: &str) -> Option<PlayUrlResp
             }
         }
     }
-    inline_res
+    if let Some(res) = inline_res {
+        return Ok(Some(res));
+    }
+    if let Some(err) = last_strict_err {
+        return Err(err);
+    }
+    Ok(None)
 }
 
 fn decrypted_cache_dir() -> std::path::PathBuf {
@@ -938,10 +1116,11 @@ pub async fn prepare_playable_response(mut resp: PlayUrlResponse) -> Result<Play
         };
         let mut dl_resp_opt = None;
         let mut last_status = None;
+        let dl_ua = build_app_ua(&crate::app_search::current_profile(), "71332", true);
         for ref_opt in [Some(referer), None] {
             let mut req = media_dl_client()
                 .get(&resp.url)
-                .header("User-Agent", VIDEO_UA)
+                .header("User-Agent", &dl_ua)
                 .header("Accept-Encoding", "identity");
             if let Some(r) = ref_opt {
                 req = req.header("Referer", r);

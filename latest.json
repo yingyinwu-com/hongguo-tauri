@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "published_at": "2026-12-21T00:00:00Z",
+  "notes": "1. 新增并行竞速热更新（首选 Gcore CDN，多加速节点及 GitHub 兜底）；2. 修复下载失败与播放器顶栏按钮高度对齐；3. 新增默认下载清晰度与「允许自动降级下载低画质」开关；4. 观看记录新增「待观看」筛选与实时搜索框；5. 新增「播放诊断」页与多机型设备指纹切换及 IP 受限提示；6. 新增红果账号扫码/短信登录与云端收藏、观看记录拉取。",
+  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.0",
+  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.0/hongguo-tauri-win-x64.exe",
+  "windows_mirrors": [
+    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.0/hongguo-tauri-win-x64.exe",
+    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.0/hongguo-tauri-win-x64.exe",
+    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.0/hongguo-tauri-win-x64.exe"
+  ],
+  "windows_sha256": ""
+}

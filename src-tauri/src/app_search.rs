@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use sha2::Sha512;
 use std::collections::HashSet;
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
@@ -19,9 +20,166 @@ use uuid::Uuid;
 
 type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DeviceProfile {
+    pub(crate) device_model: &'static str,
+    pub(crate) device_brand: &'static str,
+    pub(crate) device_manufacturer: &'static str,
+    pub(crate) os_version: &'static str,
+    pub(crate) os_api: u32,
+    pub(crate) density_dpi: u32,
+    pub(crate) resolution: &'static str,
+    pub(crate) resolution_star: &'static str,
+    pub(crate) rom: &'static str,
+    pub(crate) rom_version: &'static str,
+    pub(crate) build_id: &'static str,
+}
+
+const DEVICE_PROFILES: [DeviceProfile; 6] = [
+    DeviceProfile {
+        device_model: "25053RT47C",
+        device_brand: "Redmi",
+        device_manufacturer: "Redmi",
+        os_version: "16",
+        os_api: 36,
+        density_dpi: 520,
+        resolution: "1280x2772",
+        resolution_star: "1280*2772",
+        rom: "eng.root.20231116.160340",
+        rom_version: "W528JS release-keys",
+        build_id: "BP2A.250605.031.A3",
+    },
+    DeviceProfile {
+        device_model: "24117RK2CC",
+        device_brand: "Xiaomi",
+        device_manufacturer: "Xiaomi",
+        os_version: "15",
+        os_api: 35,
+        density_dpi: 480,
+        resolution: "1440x3200",
+        resolution_star: "1440*3200",
+        rom: "V816.0.12.0.VOKCNXM",
+        rom_version: "AQ3A.240829.003 release-keys",
+        build_id: "AQ3A.240829.003",
+    },
+    DeviceProfile {
+        device_model: "PKB110",
+        device_brand: "OPPO",
+        device_manufacturer: "OPPO",
+        os_version: "15",
+        os_api: 35,
+        density_dpi: 480,
+        resolution: "1264x2780",
+        resolution_star: "1264*2780",
+        rom: "PKB110_15.0.0.401",
+        rom_version: "AP3A.240617.008 release-keys",
+        build_id: "AP3A.240617.008",
+    },
+    DeviceProfile {
+        device_model: "V2405A",
+        device_brand: "vivo",
+        device_manufacturer: "vivo",
+        os_version: "15",
+        os_api: 35,
+        density_dpi: 480,
+        resolution: "1260x2800",
+        resolution_star: "1260*2800",
+        rom: "PD2405_A_15.0.9.5",
+        rom_version: "AP3A.240905.015 release-keys",
+        build_id: "AP3A.240905.015",
+    },
+    DeviceProfile {
+        device_model: "PTP-AN10",
+        device_brand: "HONOR",
+        device_manufacturer: "HONOR",
+        os_version: "15",
+        os_api: 35,
+        density_dpi: 480,
+        resolution: "1280x2800",
+        resolution_star: "1280*2800",
+        rom: "MagicOS 9.0.0.145",
+        rom_version: "HONORPTP-AN10 release-keys",
+        build_id: "HONORPTP-AN10",
+    },
+    DeviceProfile {
+        device_model: "PJZ110",
+        device_brand: "OnePlus",
+        device_manufacturer: "OnePlus",
+        os_version: "15",
+        os_api: 35,
+        density_dpi: 560,
+        resolution: "1440x3168",
+        resolution_star: "1440*3168",
+        rom: "PJZ110_15.0.0.305",
+        rom_version: "AP3A.240617.008 release-keys",
+        build_id: "AP3A.240617.008",
+    },
+];
+
+static PROFILE_CURSOR: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceFingerprintInfo {
+    pub brand: String,
+    pub model: String,
+    pub os_version: String,
+    pub device_id_masked: String,
+    pub registered: bool,
+    pub profile_index: usize,
+    pub profile_total: usize,
+}
+
+pub(crate) fn current_profile() -> DeviceProfile {
+    let idx = PROFILE_CURSOR.load(Ordering::Relaxed) % DEVICE_PROFILES.len();
+    DEVICE_PROFILES[idx]
+}
+
+pub(crate) fn build_app_ua(profile: &DeviceProfile, version_code: &str, with_cronet: bool) -> String {
+    if with_cronet {
+        format!(
+            "com.phoenix.read/{version_code} (Linux; U; Android {}; zh_CN; {}; Build/{}; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)",
+            profile.os_version, profile.device_model, profile.build_id
+        )
+    } else {
+        format!(
+            "com.phoenix.read/{version_code} (Linux; U; Android {}; zh_CN; {}; Build/{})",
+            profile.os_version, profile.device_model, profile.build_id
+        )
+    }
+}
+
+fn mask_device_id(raw: &str) -> String {
+    let s = raw.trim();
+    if s.len() <= 6 {
+        return if s.is_empty() {
+            "未注册".to_string()
+        } else {
+            s.to_string()
+        };
+    }
+    format!("{}****{}", &s[..3], &s[s.len() - 3..])
+}
+
+pub fn get_device_fingerprint_info() -> DeviceFingerprintInfo {
+    let cached = device_cache().read().ok().and_then(|g| g.clone());
+    let profile = cached.as_ref().map(|c| c.profile).unwrap_or_else(current_profile);
+    let idx = PROFILE_CURSOR.load(Ordering::Relaxed) % DEVICE_PROFILES.len();
+    DeviceFingerprintInfo {
+        brand: profile.device_brand.to_string(),
+        model: profile.device_model.to_string(),
+        os_version: format!("Android {}", profile.os_version),
+        device_id_masked: cached
+            .as_ref()
+            .map(|c| mask_device_id(&c.device_id))
+            .unwrap_or_else(|| "待注册".to_string()),
+        registered: cached.is_some(),
+        profile_index: idx + 1,
+        profile_total: DEVICE_PROFILES.len(),
+    }
+}
+
 const REGISTER_URL: &str = "https://log5-applog-lf.fqnovel.com/service/2/device_register/?tt_data=a&cronet_version=8d40f833_2026-03-03&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1";
 const SEARCH_API: &str = "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v";
-const SEARCH_UA: &str = "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)";
 const KDF_SALT_HEX: &str = "4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aadd58";
 const SIGN_KEY_HEX: &str = "8ebdfa3806ecc5cee79423e6029ed82540bc2218bb7eaef71cb691f7aa8aa2f5";
 const AES_V3_KEY_HEX: &str = "f1593376766ea98d34f31b057a9d5be4";
@@ -40,6 +198,7 @@ pub(crate) struct DeviceIdentity {
     pub(crate) device_id: String,
     pub(crate) iid: String,
     pub(crate) cdid: String,
+    pub(crate) profile: DeviceProfile,
 }
 
 #[derive(Debug, Clone)]
@@ -64,11 +223,11 @@ fn sbox() -> &'static Vec<u8> {
     BOX.get_or_init(|| BASE64.decode(SBOX_B64).expect("valid sbox base64"))
 }
 
-fn app_http_client() -> &'static Client {
+pub(crate) fn app_http_client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         Client::builder()
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(12))
             .gzip(true)
             .build()
             .expect("failed to build app search http client")
@@ -227,10 +386,32 @@ fn extract_id(resp: &Value, key: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn clear_device_identity() {
+pub(crate) fn clear_decrypted_cache_dir() {
+    let base = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let dir = base.join(".data").join("decrypted-cache");
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
+pub(crate) fn rotate_profile_and_clear_identity() -> DeviceProfile {
+    let next_idx = PROFILE_CURSOR.fetch_add(1, Ordering::Relaxed).wrapping_add(1) % DEVICE_PROFILES.len();
     if let Ok(mut g) = device_cache().write() {
         *g = None;
     }
+    clear_decrypted_cache_dir();
+    DEVICE_PROFILES[next_idx]
+}
+
+pub async fn rotate_device_fingerprint() -> Result<DeviceFingerprintInfo, String> {
+    let _ = rotate_profile_and_clear_identity();
+    let _ = get_device_identity().await?;
+    Ok(get_device_fingerprint_info())
 }
 
 pub(crate) async fn get_device_identity() -> Result<DeviceIdentity, String> {
@@ -242,6 +423,7 @@ pub(crate) async fn get_device_identity() -> Result<DeviceIdentity, String> {
         return Ok(id);
     }
 
+    let profile = current_profile();
     let now = now_ms();
     let cdid = Uuid::new_v4().to_string();
     let mut openudid_bytes = [0u8; 8];
@@ -262,24 +444,24 @@ pub(crate) async fn get_device_identity() -> Result<DeviceIdentity, String> {
         "sdk_target_version": 29,
         "git_hash": "3a88f4e",
         "os": "Android",
-        "os_version": "16",
-        "os_api": 36,
-        "device_model": "25053RT47C",
-        "device_brand": "Redmi",
-        "device_manufacturer": "Redmi",
+        "os_version": profile.os_version,
+        "os_api": profile.os_api,
+        "device_model": profile.device_model,
+        "device_brand": profile.device_brand,
+        "device_manufacturer": profile.device_manufacturer,
         "cpu_abi": "arm64-v8a",
         "release_build": "b5e187f",
-        "density_dpi": 520,
+        "density_dpi": profile.density_dpi,
         "display_density": "mdpi",
-        "resolution": "1280x2772",
+        "resolution": profile.resolution,
         "language": "zh",
         "timezone": 8,
         "access": "wifi",
         "not_request_sender": 0,
         "carrier": "CHINA MOBILE",
         "mcc_mnc": "46000",
-        "rom": "eng.root.20231116.160340",
-        "rom_version": "W528JS release-keys",
+        "rom": profile.rom,
+        "rom_version": profile.rom_version,
         "cdid": cdid,
         "sig_hash": "56a962410c494bbaf0b58dba20cae56f",
         "openudid": openudid,
@@ -314,10 +496,11 @@ pub(crate) async fn get_device_identity() -> Result<DeviceIdentity, String> {
     .map_err(|e| e.to_string())?;
     let data = tt_encrypt(&body_json)?;
     let stub = hex::encode_upper(md5_bytes(&data));
+    let reg_ua = build_app_ua(&profile, "72232", false);
 
     let resp: Value = app_http_client()
         .post(REGISTER_URL)
-        .header("User-Agent", SEARCH_UA)
+        .header("User-Agent", reg_ua)
         .header("Accept", "application/json")
         .header("Content-Type", "application/octet-stream;tt-data=a")
         .header("log-encode-type", "gzip")
@@ -342,7 +525,7 @@ pub(crate) async fn get_device_identity() -> Result<DeviceIdentity, String> {
     let iid = extract_id(&resp, "install_id")
         .ok_or_else(|| "匿名设备注册未返回有效 install_id".to_string())?;
 
-    let id = DeviceIdentity { device_id, iid, cdid };
+    let id = DeviceIdentity { device_id, iid, cdid, profile };
     if let Ok(mut w) = device_cache().write() {
         *w = Some(id.clone());
     }
@@ -380,13 +563,20 @@ fn get_iv(mut value: u32, data: &[u8]) -> u32 {
     value
 }
 
-fn branch_of(query: &str, khronos: u32) -> i32 {
+pub(crate) fn branch_of_with_body(query: &str, body: Option<&[u8]>, khronos: u32) -> i32 {
     let q = sm3(query.as_bytes());
-    let zero_md5 = [0u8; 16];
+    let body_md5 = match body {
+        Some(b) if !b.is_empty() => md5_bytes(b),
+        _ => [0u8; 16],
+    };
     let ts = khronos.to_le_bytes();
-    let iv = get_iv(get_iv(get_iv(0x20230928, &q), &zero_md5), &ts);
+    let iv = get_iv(get_iv(get_iv(0x20230928, &q), &body_md5), &ts);
     let low = (iv & 15) as i32;
     low - (((low * 171) >> 9) * 3)
+}
+
+fn branch_of(query: &str, khronos: u32) -> i32 {
+    branch_of_with_body(query, None, khronos)
 }
 
 fn sum_md5(data: &[u8]) -> u32 {
@@ -501,11 +691,16 @@ fn reverse_bits(v: u8) -> u8 {
     v.reverse_bits()
 }
 
-fn x_gorgon(query: &str, khronos: u32, random: u16) -> String {
+pub(crate) fn x_gorgon_with_body(query: &str, body: Option<&[u8]>, khronos: u32, random: u16) -> String {
     let q_md5 = md5_bytes(query.as_bytes());
+    let body_md5 = match body {
+        Some(b) if !b.is_empty() => md5_bytes(b),
+        _ => [0u8; 16],
+    };
     let mut input = Vec::with_capacity(20);
     input.extend_from_slice(&q_md5[..4]);
-    input.extend_from_slice(&[0u8; 8]);
+    input.extend_from_slice(&body_md5[..4]);
+    input.extend_from_slice(&[0u8; 4]);
     input.extend_from_slice(&67503104u32.to_le_bytes());
     input.extend_from_slice(&khronos.to_be_bytes());
 
@@ -549,7 +744,11 @@ fn x_gorgon(query: &str, khronos: u32, random: u16) -> String {
     hex::encode(final_bytes)
 }
 
-fn helios(khronos: u32) -> String {
+pub(crate) fn x_gorgon(query: &str, khronos: u32, random: u16) -> String {
+    x_gorgon_with_body(query, None, khronos, random)
+}
+
+pub(crate) fn helios(khronos: u32) -> String {
     let random = rand::thread_rng().next_u32();
     let mut data = Vec::with_capacity(8);
     data.extend_from_slice(&random.to_le_bytes());
@@ -635,7 +834,7 @@ fn pf_float(out: &mut Vec<u8>, tag: u64, v: f32) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
-fn device_proto(device_id: &str) -> Vec<u8> {
+fn device_proto(device_id: &str, profile: &DeviceProfile) -> Vec<u8> {
     let st = process_state();
     let started = st.started_ms as i64;
     let mut b = Vec::new();
@@ -656,20 +855,20 @@ fn device_proto(device_id: &str) -> Vec<u8> {
     for t in 16..=21 {
         pf_float(&mut b, t, 0.0);
     }
-    pf_str(&mut b, 22, "16");
+    pf_str(&mut b, 22, profile.os_version);
     pf_sint(&mut b, 23, 41);
-    pf_sint(&mut b, 24, 36);
+    pf_sint(&mut b, 24, profile.os_api as i64);
     for t in 25..=28 {
         pf_sint(&mut b, t, started);
     }
     pf_sint(&mut b, 29, -1);
-    pf_str(&mut b, 30, "25053RT47C");
-    pf_str(&mut b, 31, "Redmi");
-    pf_str(&mut b, 32, "25053RT47C");
-    pf_str(&mut b, 33, "25053RT47C");
-    pf_str(&mut b, 34, "Xiaomi");
-    pf_str(&mut b, 35, "Redmi");
-    pf_str(&mut b, 36, "Redmi");
+    pf_str(&mut b, 30, profile.device_model);
+    pf_str(&mut b, 31, profile.device_brand);
+    pf_str(&mut b, 32, profile.device_model);
+    pf_str(&mut b, 33, profile.device_model);
+    pf_str(&mut b, 34, profile.device_manufacturer);
+    pf_str(&mut b, 35, profile.device_brand);
+    pf_str(&mut b, 36, profile.device_brand);
     pf_sint(&mut b, 38, 31);
     b
 }
@@ -874,8 +1073,18 @@ fn xmxor(data: &[u8], key: &[u8]) -> Vec<u8> {
     enc
 }
 
-fn build_medusa(query: &str, khronos: u32, device_id: &str) -> String {
-    let body_md5 = [0u8; 16];
+pub(crate) fn build_medusa_with_body(
+    query: &str,
+    body: Option<&[u8]>,
+    khronos: u32,
+    device_id: &str,
+    version_name: &str,
+    profile: &DeviceProfile,
+) -> String {
+    let body_md5 = match body {
+        Some(b) if !b.is_empty() => md5_bytes(b),
+        _ => [0u8; 16],
+    };
     let query_sm3 = sm3(query.as_bytes());
     let ts = khronos.to_le_bytes();
     let qbt = hash_f13_branch0(&query_sm3, &body_md5, &ts, khronos);
@@ -896,7 +1105,7 @@ fn build_medusa(query: &str, khronos: u32, device_id: &str) -> String {
     pf_sint(&mut env13, 2, -2);
     pf_sint(&mut env13, 4, 200);
 
-    let dev_p = device_proto(device_id);
+    let dev_p = device_proto(device_id, profile);
     let mut env = Vec::new();
     pf_sint(&mut env, 1, env_launch);
     pf_sint(&mut env, 2, 146331399);
@@ -906,7 +1115,7 @@ fn build_medusa(query: &str, khronos: u32, device_id: &str) -> String {
     pf_sint(&mut env, 7, env_pid);
     pf_bytes(&mut env, 12, &dev_p);
     pf_bytes(&mut env, 13, &env13);
-    pf_str(&mut env, 14, "7.2.2.32");
+    pf_str(&mut env, 14, version_name);
 
     let mut qh_in = Vec::with_capacity(query.len() + 20);
     qh_in.extend_from_slice(query.as_bytes());
@@ -923,7 +1132,7 @@ fn build_medusa(query: &str, khronos: u32, device_id: &str) -> String {
     pf_str(&mut msg, 4, "8662");
     pf_str(&mut msg, 5, device_id);
     pf_str(&mut msg, 6, "1588093228");
-    pf_str(&mut msg, 7, "7.2.2.32");
+    pf_str(&mut msg, 7, version_name);
     pf_str(&mut msg, 8, "v04.06.04-ml-android");
     pf_sint(&mut msg, 9, 67503104);
     pf_bytes(&mut msg, 10, &flag10);
@@ -1036,6 +1245,8 @@ pub async fn search_app(
     }
     let pg = page.clamp(1, 50);
     let identity = get_device_identity().await?;
+    let profile = identity.profile;
+    let search_ua = build_app_ua(&profile, "72232", false);
     let now_ticket = now_ms();
     let khronos = (now_ticket / 1000) as u32;
     let offset = cursor
@@ -1053,14 +1264,14 @@ pub async fn search_app(
         ("device_platform", "android".into()),
         ("os", "android".into()),
         ("ssmix", "a".into()),
-        ("device_type", "25053RT47C".into()),
-        ("device_brand", "Redmi".into()),
+        ("device_type", profile.device_model.into()),
+        ("device_brand", profile.device_brand.into()),
         ("language", "zh".into()),
-        ("os_api", "36".into()),
-        ("os_version", "16".into()),
+        ("os_api", profile.os_api.to_string()),
+        ("os_version", profile.os_version.into()),
         ("manifest_version_code", "72232".into()),
-        ("resolution", "1280*2772".into()),
-        ("dpi", "520".into()),
+        ("resolution", profile.resolution_star.into()),
+        ("dpi", profile.density_dpi.to_string()),
         ("update_version_code", "72232".into()),
         ("host_abi", "arm64-v8a".into()),
         ("dragon_device_type", "phone".into()),
@@ -1111,7 +1322,7 @@ pub async fn search_app(
     let random16 = (rand::thread_rng().next_u32() & 0xffff) as u16;
     let payload: Value = app_http_client()
         .get(&url)
-        .header("User-Agent", SEARCH_UA)
+        .header("User-Agent", search_ua)
         .header("Accept", "application/json; charset=utf-8,application/x-protobuf")
         .header("x-ss-req-ticket", request_ticket.to_string())
         .header("x-tt-request-tag", "t=0;n=0")
@@ -1123,7 +1334,10 @@ pub async fn search_app(
         .header("x-argus", BASE64.encode(khronos.to_le_bytes()))
         .header("x-gorgon", x_gorgon(&query, khronos, random16))
         .header("x-helios", helios(khronos))
-        .header("x-medusa", build_medusa(&query, khronos, &identity.device_id))
+        .header(
+            "x-medusa",
+            build_medusa_with_body(&query, None, khronos, &identity.device_id, "7.2.2.32", &profile),
+        )
         .header("x-tt-dt", "")
         .send()
         .await
@@ -1246,4 +1460,279 @@ pub async fn search_app(
         has_more,
         cursor: Some(next_cursor),
     })
+}
+
+pub(crate) struct SignedRequest {
+    pub(crate) url: String,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Option<Vec<u8>>,
+}
+
+pub(crate) fn signed_account_request(
+    host: &str,
+    api_path: &str,
+    extra_params: &[(&str, String)],
+    identity: &DeviceIdentity,
+    payload: Option<&[u8]>,
+    gzip: bool,
+    extra_headers: &[(&str, &str)],
+) -> Result<SignedRequest, String> {
+    let write = payload.is_some();
+    let version_code = if write { "73932" } else { "72232" };
+    let version_name = if write { "7.3.9.32" } else { "7.2.2.32" };
+    let profile = identity.profile;
+    let body: Option<Vec<u8>> = match payload {
+        Some(raw) if gzip => Some(gzip_bytes(raw)?),
+        Some(raw) => Some(raw.to_vec()),
+        None => None,
+    };
+    let khronos = (now_ms() / 1000) as u32;
+    let ticket_base = now_ms();
+
+    let mut base_pairs: Vec<(&str, String)> = extra_params.to_vec();
+    base_pairs.extend([
+        ("ac", "wifi".into()),
+        ("channel", "update_64".into()),
+        ("aid", "8662".into()),
+        ("app_name", "novelread".into()),
+        ("version_code", version_code.into()),
+        ("version_name", version_name.into()),
+        ("device_platform", "android".into()),
+        ("os", "android".into()),
+        ("ssmix", "a".into()),
+        ("device_type", profile.device_model.into()),
+        ("device_brand", profile.device_brand.into()),
+        ("language", "zh".into()),
+        ("os_api", profile.os_api.to_string()),
+        ("os_version", profile.os_version.into()),
+        ("manifest_version_code", version_code.into()),
+        ("resolution", profile.resolution_star.into()),
+        ("dpi", profile.density_dpi.to_string()),
+        ("update_version_code", version_code.into()),
+        ("host_abi", "arm64-v8a".into()),
+        ("dragon_device_type", "phone".into()),
+        ("pv_player", version_code.into()),
+        ("compliance_status", "0".into()),
+        ("need_personal_recommend", "1".into()),
+        ("player_so_load", "1".into()),
+        ("is_android_pad_screen", "0".into()),
+        ("iid", identity.iid.clone()),
+        ("device_id", identity.device_id.clone()),
+        ("cdid", identity.cdid.clone()),
+    ]);
+
+    let mut request_ticket = ticket_base;
+    let mut query = String::new();
+    let mut found = false;
+    for n in 0..128u64 {
+        request_ticket = ticket_base + n;
+        let mut pairs = base_pairs.clone();
+        pairs.push(("ts", khronos.to_string()));
+        pairs.push(("_rticket", request_ticket.to_string()));
+        query = python_url_encode(&pairs);
+        if branch_of_with_body(&query, body.as_deref(), khronos) == 0 {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return Err("无法生成账号请求签名".to_string());
+    }
+
+    let url = format!("https://{host}{api_path}?{query}");
+    let random16 = (rand::thread_rng().next_u32() & 0xffff) as u16;
+    let mut headers = vec![
+        ("User-Agent".into(), build_app_ua(&profile, version_code, false)),
+        ("Accept".into(), "application/json; charset=utf-8,application/x-protobuf".into()),
+        ("x-ss-req-ticket".into(), request_ticket.to_string()),
+        ("x-tt-request-tag".into(), "t=0;n=0".into()),
+        ("sdk-version".into(), "2".into()),
+        ("passport-sdk-version".into(), "50561".into()),
+        ("x-xs-from-web".into(), "0".into()),
+        ("x-khronos".into(), khronos.to_string()),
+        ("x-ladon".into(), BASE64.encode(khronos.to_be_bytes())),
+        ("x-argus".into(), BASE64.encode(khronos.to_le_bytes())),
+        ("x-gorgon".into(), x_gorgon_with_body(&query, body.as_deref(), khronos, random16)),
+        ("x-helios".into(), helios(khronos)),
+        (
+            "x-medusa".into(),
+            build_medusa_with_body(&query, body.as_deref(), khronos, &identity.device_id, version_name, &profile),
+        ),
+        ("x-tt-dt".into(), String::new()),
+    ];
+    if let Some(ref b) = body {
+        headers.push(("Content-Type".into(), "application/json; charset=utf-8".into()));
+        headers.push(("x-ss-stub".into(), hex::encode_upper(md5_bytes(b))));
+        if gzip {
+            headers.push(("Content-Encoding".into(), "gzip".into()));
+        }
+    }
+    for (k, v) in extra_headers {
+        if !v.is_empty() {
+            headers.push(((*k).to_string(), (*v).to_string()));
+        }
+    }
+    Ok(SignedRequest { url, headers, body })
+}
+
+fn sorted_encode_map(mut pairs: Vec<(String, String)>) -> String {
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    pairs
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", encode_py_component(&k), encode_py_component(&v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+pub(crate) fn signed_passport_request(
+    host: &str,
+    api_path: &str,
+    form: Option<&[(String, String)]>,
+    session_env: Option<&[(String, String)]>,
+    identity: &DeviceIdentity,
+    csrf_token: &str,
+    token: &str,
+    cookie: &str,
+) -> Result<SignedRequest, String> {
+    let is_post = api_path != "/passport/account/info/v2/";
+    let include_app_in_form = matches!(
+        api_path,
+        "/passport/mobile/send_code/v1/" | "/passport/mobile/sms_login/"
+    );
+    let version_code = "73932";
+    let version_name = "7.3.9.32";
+    let profile = identity.profile;
+    let now = now_ms();
+    let khronos = (now / 1000) as u32;
+
+    let app_device: Vec<(String, String)> = vec![
+        ("ac".into(), "wifi".into()),
+        ("channel".into(), "update_64".into()),
+        ("aid".into(), "8662".into()),
+        ("app_name".into(), "novelread".into()),
+        ("version_code".into(), version_code.into()),
+        ("version_name".into(), version_name.into()),
+        ("device_platform".into(), "android".into()),
+        ("os".into(), "android".into()),
+        ("ssmix".into(), "a".into()),
+        ("device_type".into(), profile.device_model.into()),
+        ("device_brand".into(), profile.device_brand.into()),
+        ("language".into(), "zh".into()),
+        ("os_api".into(), profile.os_api.to_string()),
+        ("os_version".into(), profile.os_version.into()),
+        ("manifest_version_code".into(), version_code.into()),
+        ("resolution".into(), profile.resolution_star.into()),
+        ("dpi".into(), profile.density_dpi.to_string()),
+        ("update_version_code".into(), version_code.into()),
+        ("host_abi".into(), "arm64-v8a".into()),
+        ("dragon_device_type".into(), "phone".into()),
+        ("pv_player".into(), version_code.into()),
+        ("compliance_status".into(), "0".into()),
+        ("need_personal_recommend".into(), "1".into()),
+        ("player_so_load".into(), "1".into()),
+        ("is_android_pad_screen".into(), "0".into()),
+        ("rom_version".into(), "W528JS release-keys".into()),
+        ("iid".into(), identity.iid.clone()),
+        ("device_id".into(), identity.device_id.clone()),
+        ("cdid".into(), identity.cdid.clone()),
+    ];
+
+    let sdk_query: Vec<(String, String)> = vec![
+        ("passport-sdk-version".into(), "5051452".into()),
+        ("use_new_token_expire_rule".into(), "true".into()),
+        ("cronet_version".into(), "8d40f833_2026-03-03".into()),
+        ("ttnet_version".into(), "4.2.243.31-douyin".into()),
+        ("use_store_region_cookie".into(), "1".into()),
+    ];
+
+    let mut request_ticket = now;
+    let mut query = String::new();
+    let mut body: Option<Vec<u8>> = None;
+    let mut found = false;
+
+    for n in 0..256u64 {
+        request_ticket = now + n;
+        let mut q_map = app_device.clone();
+        q_map.push(("_rticket".into(), request_ticket.to_string()));
+        q_map.push(("ts".into(), khronos.to_string()));
+        q_map.extend(sdk_query.clone());
+        query = sorted_encode_map(q_map);
+
+        body = if is_post {
+            let mut f_map: Vec<(String, String)> = Vec::new();
+            if include_app_in_form {
+                f_map.extend(app_device.clone());
+                f_map.push(("_rticket".into(), request_ticket.to_string()));
+                f_map.push(("ts".into(), khronos.to_string()));
+                if let Some(env_pairs) = session_env {
+                    f_map.extend(env_pairs.to_vec());
+                }
+            }
+            if let Some(f_pairs) = form {
+                f_map.extend(f_pairs.to_vec());
+            }
+            Some(sorted_encode_map(f_map).into_bytes())
+        } else {
+            None
+        };
+
+        if branch_of_with_body(&query, body.as_deref(), khronos) == 0 {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return Err("无法生成账号登录签名".to_string());
+    }
+
+    let url = format!("https://{host}{api_path}?{query}");
+    let random16 = (rand::thread_rng().next_u32() & 0xffff) as u16;
+    let mut trace_a = [0u8; 16];
+    let mut trace_b = [0u8; 8];
+    rand::thread_rng().fill_bytes(&mut trace_a);
+    rand::thread_rng().fill_bytes(&mut trace_b);
+    let trace_id = format!("00-{}-{}-01", hex::encode(trace_a), hex::encode(trace_b));
+
+    let mut headers = vec![
+        ("User-Agent".into(), build_app_ua(&profile, version_code, false)),
+        ("Accept".into(), "application/json; charset=utf-8,application/x-protobuf".into()),
+        ("x-ss-dp".into(), "8662".into()),
+        ("x-ss-req-ticket".into(), request_ticket.to_string()),
+        ("x-tt-request-tag".into(), "t=0;n=1".into()),
+        ("x-tt-trace-id".into(), trace_id),
+        ("passport-sdk-version".into(), "5051452".into()),
+        ("sdk-version".into(), "2".into()),
+        ("x-xs-from-web".into(), "0".into()),
+        ("x-vc-bdturing-sdk-version".into(), "4.0.3.cn".into()),
+        ("lc".into(), "101".into()),
+        ("x-tt-store-region".into(), "cn".into()),
+        ("x-tt-store-region-src".into(), "did".into()),
+        ("x-khronos".into(), khronos.to_string()),
+        ("x-ladon".into(), BASE64.encode(khronos.to_be_bytes())),
+        ("x-argus".into(), BASE64.encode(khronos.to_le_bytes())),
+        ("x-gorgon".into(), x_gorgon_with_body(&query, body.as_deref(), khronos, random16)),
+        ("x-helios".into(), helios(khronos)),
+        (
+            "x-medusa".into(),
+            build_medusa_with_body(&query, body.as_deref(), khronos, &identity.device_id, version_name, &profile),
+        ),
+        ("x-tt-dt".into(), String::new()),
+    ];
+    if let Some(ref b) = body {
+        headers.push((
+            "Content-Type".into(),
+            "application/x-www-form-urlencoded; charset=UTF-8".into(),
+        ));
+        headers.push(("x-ss-stub".into(), hex::encode_upper(md5_bytes(b))));
+    }
+    if !csrf_token.is_empty() {
+        headers.push(("x-tt-passport-csrf-token".into(), csrf_token.to_string()));
+    }
+    if !token.is_empty() {
+        headers.push(("x-tt-token".into(), token.to_string()));
+    }
+    if !cookie.is_empty() {
+        headers.push(("Cookie".into(), cookie.to_string()));
+    }
+    Ok(SignedRequest { url, headers, body })
 }

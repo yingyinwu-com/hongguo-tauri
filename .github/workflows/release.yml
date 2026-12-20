@@ -58,6 +58,21 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: '红果短剧极速版 ${{ github.ref_name }}'
           releaseBody: '基于 jackotom/hongguo-drama 开发的跨平台桌面版自动构建产物。'
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Upload Windows portable exe and SHA256
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $exe = "src-tauri/target/release/hongguo-tauri.exe"
+          $portable = "src-tauri/target/release/hongguo-tauri-win-x64.exe"
+          if (Test-Path $exe) {
+            Copy-Item $exe $portable -Force
+            $hash = (Get-FileHash -Path $portable -Algorithm SHA256).Hash.ToLower()
+            "$hash  hongguo-tauri-win-x64.exe" | Set-Content -Path "src-tauri/target/release/SHA256SUMS.txt" -Encoding ASCII
+            gh release upload "${{ github.ref_name }}" $portable "src-tauri/target/release/SHA256SUMS.txt" --clobber
+          }

@@ -86,6 +86,24 @@ fn safe_name(raw: &str) -> String {
     }
 }
 
+fn media_download_client() -> &'static Client {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        Client::builder()
+            .timeout(Duration::from_secs(600))
+            .build()
+            .expect("failed to build media download client")
+    })
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_quality() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -95,6 +113,10 @@ pub struct AppSettings {
     pub download_dir: String,
     #[serde(default)]
     pub auto_transcode_hevc: bool,
+    #[serde(default = "default_quality")]
+    pub download_quality: String,
+    #[serde(default = "default_true")]
+    pub allow_lower_quality: bool,
 }
 
 impl Default for AppSettings {
@@ -103,6 +125,8 @@ impl Default for AppSettings {
             ffmpeg_path: String::new(),
             download_dir: default_download_dir().to_string_lossy().to_string(),
             auto_transcode_hevc: false,
+            download_quality: default_quality(),
+            allow_lower_quality: true,
         }
     }
 }
@@ -544,6 +568,79 @@ async fn resolve_media_for_processing(
     Ok((raw.url, raw.referer, false))
 }
 
+async fn resolve_play_raw_for_download(
+    series_id: &str,
+    vid: &str,
+    settings: &AppSettings,
+) -> Result<super::hongguo::PlayUrlResponse, String> {
+    if vid.starts_with("xifan:") || series_id.starts_with("xifan:") {
+        return super::multi_source::get_xifan_play_url(vid).await;
+    }
+    if vid.starts_with("hema:") || series_id.starts_with("hema:") {
+        return super::multi_source::get_hema_play_url(vid).await;
+    }
+    let pref = super::app_playback::QualityPref {
+        target: settings.download_quality.clone(),
+        allow_lower: settings.allow_lower_quality,
+    };
+    let has_specific_target = super::app_playback::parse_target_quality(&pref.target).is_some();
+    if has_specific_target {
+        return super::app_playback::fetch_app_play_url_with_pref(vid, &pref).await;
+    }
+    match super::app_playback::fetch_app_play_url_with_pref(vid, &pref).await {
+        Ok(res) => Ok(res),
+        Err(app_err) => match super::hongguo::fetch_play_url(series_id, vid).await {
+            Ok(res) => Ok(res),
+            Err(_) => Err(app_err),
+        },
+    }
+}
+
+async fn send_media_download_request(
+    media_url: &str,
+    referer: &str,
+    ua: &str,
+) -> Result<reqwest::Response, String> {
+    let ref_clean = referer.trim();
+    let attempts: Vec<Option<&str>> = if ref_clean.is_empty() {
+        vec![None, Some("https://novelquickapp.com/")]
+    } else {
+        vec![Some(ref_clean), None]
+    };
+    let mut last_status: Option<reqwest::StatusCode> = None;
+    let mut last_err = String::new();
+    for ref_opt in attempts {
+        let mut req = media_download_client()
+            .get(media_url)
+            .header("User-Agent", ua)
+            .header("Accept-Encoding", "identity");
+        if let Some(r) = ref_opt {
+            req = req.header("Referer", r);
+        }
+        match req.send().await {
+            Ok(resp) => {
+                if resp.status().is_success() {
+                    return Ok(resp);
+                }
+                last_status = Some(resp.status());
+                if resp.status().as_u16() != 403 {
+                    return Err(format!("下载失败: HTTP {}", resp.status()));
+                }
+            }
+            Err(e) => {
+                last_err = format!("请求视频失败: {e}");
+            }
+        }
+    }
+    if let Some(st) = last_status {
+        Err(format!("下载失败: HTTP {st}"))
+    } else if !last_err.is_empty() {
+        Err(last_err)
+    } else {
+        Err("下载失败: 未收到有效响应".to_string())
+    }
+}
+
 fn drain_queue() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
         loop {
@@ -569,32 +666,32 @@ fn drain_queue() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Sen
             tokio::spawn(async move {
                 let part_path = format!("{}.part", task.file_path);
                 let result: Result<(), String> = async {
-                    let play_info = resolve_play_raw(&task.series_id, &task.vid).await?;
+                    let settings = load_settings();
                     if let Some(parent) = Path::new(&task.file_path).parent() {
                         tokio::fs::create_dir_all(parent)
                             .await
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| format!("创建下载目录失败: {e}"))?;
                     }
-                    let media_url = play_info.url;
-                    let referer = play_info.referer;
-                    let spade_a = play_info.spade_a;
 
-                    let mut resp = http_client()
-                        .get(&media_url)
-                        .header(
-                            "Referer",
-                            if referer.is_empty() {
-                                "https://novelquickapp.com/"
-                            } else {
-                                &referer
-                            },
-                        )
-                        .send()
-                        .await
-                        .map_err(|e| format!("请求视频失败: {e}"))?;
-                    if !resp.status().is_success() {
-                        return Err(format!("下载失败: HTTP {}", resp.status()));
-                    }
+                    let mut play_info = resolve_play_raw_for_download(&task.series_id, &task.vid, &settings).await?;
+                    let ua = super::app_search::build_app_ua(&super::app_search::current_profile(), "71332", true);
+                    let mut resp = match send_media_download_request(&play_info.url, &play_info.referer, &ua).await {
+                        Ok(r) => r,
+                        Err(first_err)
+                            if (first_err.contains("403") || first_err.contains("410"))
+                                && !task.vid.starts_with("xifan:")
+                                && !task.vid.starts_with("hema:") =>
+                        {
+                            // 链接可能过期或被单设备风控拦截，轮换设备重取一次直链
+                            super::app_search::rotate_profile_and_clear_identity();
+                            play_info = resolve_play_raw_for_download(&task.series_id, &task.vid, &settings).await?;
+                            let retry_ua = super::app_search::build_app_ua(&super::app_search::current_profile(), "71332", true);
+                            send_media_download_request(&play_info.url, &play_info.referer, &retry_ua).await?
+                        }
+                        Err(e) => return Err(e),
+                    };
+
+                    let spade_a = play_info.spade_a;
                     let total = resp.content_length().unwrap_or(0);
                     {
                         let mut q = queue_state().lock().await;
@@ -630,6 +727,9 @@ fn drain_queue() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Sen
                                     }
                                 }
                             }
+                        }
+                        if enc_buf.len() < 1024 {
+                            return Err("下载到的片源数据过短或为空".to_string());
                         }
                         let decrypted = tokio::task::spawn_blocking(move || {
                             super::mp4_decrypt::decrypt_mp4_buffer(enc_buf, &key)
@@ -670,8 +770,14 @@ fn drain_queue() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Sen
                         }
                         file.flush().await.map_err(|e| e.to_string())?;
                         drop(file);
+                        if received < 1024 {
+                            return Err("下载到的视频数据过短或为空".to_string());
+                        }
                     }
 
+                    if Path::new(&task.file_path).exists() {
+                        let _ = tokio::fs::remove_file(&task.file_path).await;
+                    }
                     tokio::fs::rename(&part_path, &task.file_path)
                         .await
                         .map_err(|e| format!("重命名文件失败: {e}"))?;
@@ -1045,6 +1151,13 @@ async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Res
 
     let (route_path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
 
+    if route_path == "/health" {
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{\"ok\":true}")
+            .await?;
+        return Ok(());
+    }
+
     if route_path == "/proxy" {
         let mut upstream_url = None;
         let mut referer = String::from("https://novelquickapp.com/");
@@ -1077,12 +1190,16 @@ async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Res
             return Ok(());
         }
 
+        let ua = super::app_search::build_app_ua(&super::app_search::current_profile(), "71332", true);
         let mut req_builder = if method == "HEAD" {
-            http_client().head(parsed)
+            media_download_client().head(parsed)
         } else {
-            http_client().get(parsed)
+            media_download_client().get(parsed)
         };
-        req_builder = req_builder.header("Referer", &referer);
+        req_builder = req_builder
+            .header("User-Agent", ua)
+            .header("Accept-Encoding", "identity")
+            .header("Referer", &referer);
         if let Some(ref rh) = range_header {
             req_builder = req_builder.header("Range", rh);
         }
@@ -1248,4 +1365,8 @@ pub fn clear_transcode_cache() -> Result<CacheStats, String> {
         }
     }
     Ok(before)
+}
+
+pub fn clear_all_media_cache() -> Result<CacheStats, String> {
+    clear_transcode_cache()
 }

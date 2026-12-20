@@ -1,12 +1,15 @@
 ﻿#![recursion_limit = "256"]
 
+mod account;
 mod app_playback;
 mod app_search;
 mod community;
+mod diagnostics;
 mod ffmpeg;
 mod hongguo;
 mod mp4_decrypt;
 mod multi_source;
+mod updater;
 
 use app_search::SearchCursor;
 use ffmpeg::{
@@ -145,6 +148,95 @@ fn cache_clear() -> Result<CacheStats, String> {
     ffmpeg::clear_transcode_cache()
 }
 
+#[tauri::command]
+fn clear_all_media_cache() -> Result<CacheStats, String> {
+    ffmpeg::clear_all_media_cache()
+}
+
+#[tauri::command]
+fn get_device_fingerprint() -> app_search::DeviceFingerprintInfo {
+    app_search::get_device_fingerprint_info()
+}
+
+#[tauri::command]
+async fn rotate_device_fingerprint() -> Result<app_search::DeviceFingerprintInfo, String> {
+    app_search::rotate_device_fingerprint().await
+}
+
+#[tauri::command]
+async fn run_playback_diagnostics() -> diagnostics::DiagnosticsReport {
+    diagnostics::run_playback_diagnostics().await
+}
+
+#[tauri::command]
+async fn check_for_updates() -> updater::UpdateCheckResult {
+    updater::check_for_updates().await
+}
+
+#[tauri::command]
+async fn start_hot_update() -> Result<updater::HotUpdateState, String> {
+    updater::start_hot_update().await
+}
+
+#[tauri::command]
+async fn get_hot_update_state() -> updater::HotUpdateState {
+    updater::get_hot_update_state().await
+}
+
+#[tauri::command]
+async fn apply_hot_update(app: tauri::AppHandle) -> Result<(), String> {
+    updater::apply_hot_update_and_restart(app).await
+}
+
+#[tauri::command]
+fn account_status() -> account::AccountStatus {
+    account::account_status()
+}
+
+#[tauri::command]
+async fn account_logout() -> account::AccountStatus {
+    account::account_logout().await
+}
+
+#[tauri::command]
+async fn account_qr_start() -> Result<account::QrStartResult, String> {
+    account::account_qr_start().await
+}
+
+#[tauri::command]
+async fn account_qr_poll(login_id: String) -> Result<account::QrPollResult, String> {
+    account::account_qr_poll(&login_id).await
+}
+
+#[tauri::command]
+async fn account_sms_send(region_code: String, phone: String) -> Result<account::SmsSendResult, String> {
+    account::account_sms_send(&region_code, &phone).await
+}
+
+#[tauri::command]
+async fn account_sms_login(
+    region_code: String,
+    phone: String,
+    code: String,
+) -> Result<account::SmsLoginResult, String> {
+    account::account_sms_login(&region_code, &phone, &code).await
+}
+
+#[tauri::command]
+async fn account_sms_verify_mfa() -> Result<account::SmsLoginResult, String> {
+    account::account_sms_verify_mfa().await
+}
+
+#[tauri::command]
+async fn account_pull_favorites() -> Result<Vec<account::CloudFavoriteItem>, String> {
+    account::account_pull_favorites().await
+}
+
+#[tauri::command]
+async fn account_pull_history() -> Result<Vec<account::CloudHistoryItem>, String> {
+    account::account_pull_history().await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     ffmpeg::ensure_local_stream_server();
@@ -168,9 +260,126 @@ pub fn run() {
             get_danmaku,
             cache_stats,
             cache_clear,
+            clear_all_media_cache,
+            get_device_fingerprint,
+            rotate_device_fingerprint,
+            run_playback_diagnostics,
+            check_for_updates,
+            start_hot_update,
+            get_hot_update_state,
+            apply_hot_update,
+            account_status,
+            account_logout,
+            account_qr_start,
+            account_qr_poll,
+            account_sms_send,
+            account_sms_login,
+            account_sms_verify_mfa,
+            account_pull_favorites,
+            account_pull_history,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod smoke_tests {
+    use super::*;
+
+    #[test]
+    fn test_updater_semver() {
+        assert!(updater::is_newer_version("0.2.1", "0.2.0"));
+        assert!(updater::is_newer_version("v1.0.0", "0.9.9"));
+        assert!(!updater::is_newer_version("0.2.0", "0.2.0"));
+        assert!(!updater::is_newer_version("0.1.9", "0.2.0"));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn test_live_all_v020_features() {
+        // 1. 设备指纹轮换
+        let fp1 = app_search::rotate_device_fingerprint().await.expect("rotate fp1");
+        let fp2 = app_search::rotate_device_fingerprint().await.expect("rotate fp2");
+        println!("FP1: {} {} ({})", fp1.brand, fp1.model, fp1.device_id_masked);
+        println!("FP2: {} {} ({})", fp2.brand, fp2.model, fp2.device_id_masked);
+        assert_ne!(fp1.model, fp2.model);
+
+        // 2. 并行热更新检测
+        let upd = updater::check_for_updates().await;
+        println!(
+            "UPD: hit={} ({}ms) latest={} has_update={} mirrors={}",
+            upd.hit_source,
+            upd.latency_ms,
+            upd.latest_version,
+            upd.has_update,
+            upd.mirrors.len()
+        );
+        assert!(!upd.mirrors.is_empty());
+
+        // 3. 官方扫码登录二维码
+        let qr = account::account_qr_start().await.expect("qr start");
+        println!("QR: login_id={} image_len={} expires={}", qr.login_id, qr.image.len(), qr.expires_in);
+        assert!(qr.image.starts_with("data:image/"));
+
+        // 4. 真实下载 1 集红果短剧（校验 HTTP 200 与解密后 MP4 文件头）
+        let list = hongguo::browse_list("hot-drama", "", 1).await.expect("browse hot");
+        assert!(!list.results.is_empty());
+        let first = &list.results[0];
+        let detail = app_playback::fetch_app_episode_list(&first.series_id)
+            .await
+            .expect("app detail");
+        assert!(!detail.episodes.is_empty());
+        let ep1 = &detail.episodes[0];
+        println!("DRAMA: {} ({}) ep1={}", detail.series_title, detail.series_id, ep1.vid);
+
+        // 4a. 严格画质校验：指定超高画质且不允许降级，应报错且不落盘
+        let strict_pref = app_playback::QualityPref {
+            target: "1080p".to_string(),
+            allow_lower: false,
+        };
+        let strict_res = app_playback::fetch_app_play_url_with_pref(&ep1.vid, &strict_pref).await;
+        match &strict_res {
+            Ok(ok) => println!("STRICT 1080p OK: {}x{} label={}", ok.width, ok.height, ok.quality_label),
+            Err(e) => println!("STRICT 1080p REJECTED AS EXPECTED: {e}"),
+        }
+
+        // 4b. 真实下载队列落盘
+        let added = ffmpeg::enqueue_downloads(vec![ffmpeg::DownloadRequestItem {
+            series_id: detail.series_id.clone(),
+            series_title: format!("_smoke_{}", detail.series_id),
+            episode_index: ep1.index,
+            vid: ep1.vid.clone(),
+        }])
+        .await;
+        assert_eq!(added.len(), 1);
+        let task_id = added[0].id.clone();
+
+        let mut final_status = String::new();
+        let mut final_err = String::new();
+        let mut final_path = String::new();
+        for _ in 0..45 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let tasks = ffmpeg::list_downloads().await;
+            if let Some(t) = tasks.iter().find(|x| x.id == task_id) {
+                final_status = t.status.clone();
+                final_err = t.error.clone();
+                final_path = t.file_path.clone();
+                if matches!(t.status.as_str(), "completed" | "failed" | "cancelled") {
+                    break;
+                }
+            }
+        }
+        println!("DL: status={final_status} err={final_err} path={final_path}");
+        assert_eq!(final_status, "completed", "download failed: {final_err}");
+        let meta = std::fs::metadata(&final_path).expect("downloaded file exists");
+        println!("DL SIZE: {} bytes", meta.len());
+        assert!(meta.len() > 10_240);
+        // 清理测试产物
+        let _ = std::fs::remove_file(&final_path);
+        if let Some(parent) = std::path::Path::new(&final_path).parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
 }
 
 

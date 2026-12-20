@@ -313,6 +313,10 @@ pub async fn get_xifan_play_url(vid: &str) -> Result<PlayUrlResponse, String> {
         referer: String::new(),
         spade_a: None,
         local_path: None,
+        width: 0,
+        height: 0,
+        definition: String::new(),
+        quality_label: String::new(),
     })
 }
 
@@ -595,5 +599,9 @@ pub async fn get_hema_play_url(vid: &str) -> Result<PlayUrlResponse, String> {
         referer: format!("{HEMA_ORIGIN}/"),
         spade_a: None,
         local_path: None,
+        width: 0,
+        height: 0,
+        definition: String::new(),
+        quality_label: String::new(),
     })
 }

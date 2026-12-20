@@ -16,6 +16,7 @@ export const DEFAULT_PREFS = {
     downloads: true,
     history: true,
     favorites: true,
+    diagnostics: true,
     settings: true,
   },
 };
@@ -146,4 +147,90 @@ export function pushSearchHistory(keyword) {
 export function clearSearchHistory() {
   writeJson(SEARCH_HISTORY_KEY, []);
   return [];
+}
+
+export function mergeCloudFavorites(cloudItems = []) {
+  const local = getFavorites();
+  const byId = new Map(local.map((item) => [String(item.series_id), { ...item }]));
+  let added = 0;
+  for (const row of cloudItems) {
+    const sid = String(row?.series_id || '').trim();
+    if (!sid) continue;
+    const prev = byId.get(sid);
+    if (!prev) {
+      added += 1;
+      byId.set(sid, {
+        series_id: sid,
+        series_title: row.series_title || `剧集 ${sid}`,
+        cover: row.cover || '',
+        episode_count: Number(row.episode_count) || 0,
+        last_known_count: Number(row.episode_count) || 0,
+        new_episodes: 0,
+        sequel_hint: '',
+        source: row.source || 'hongguo',
+        saved_at: Number(row.collected_at) || Date.now(),
+        from_cloud: true,
+      });
+    } else {
+      const nextCount = Math.max(Number(prev.episode_count) || 0, Number(row.episode_count) || 0);
+      byId.set(sid, {
+        ...prev,
+        series_title: prev.series_title || row.series_title || `剧集 ${sid}`,
+        cover: prev.cover || row.cover || '',
+        episode_count: nextCount,
+        from_cloud: true,
+      });
+    }
+  }
+  const next = [...byId.values()]
+    .sort((a, b) => (Number(b.saved_at) || 0) - (Number(a.saved_at) || 0))
+    .slice(0, 200);
+  writeJson(FAVORITES_KEY, next);
+  return { list: next, added };
+}
+
+export function mergeCloudHistory(cloudItems = []) {
+  const local = getWatchHistory();
+  const byId = new Map(local.map((item) => [String(item.series_id), { ...item }]));
+  let added = 0;
+  let updated = 0;
+  for (const row of cloudItems) {
+    const sid = String(row?.series_id || '').trim();
+    if (!sid) continue;
+    const rowTime = Number(row.updated_at) || Date.now();
+    const prev = byId.get(sid);
+    if (!prev) {
+      added += 1;
+      byId.set(sid, {
+        series_id: sid,
+        series_title: row.series_title || `剧集 ${sid}`,
+        cover: row.cover || '',
+        episode_count: Number(row.episode_count) || 0,
+        episode_index: Number(row.episode_index) || 1,
+        vid: String(row.vid || ''),
+        position: Number(row.position) || 0,
+        updated_at: rowTime,
+        source: row.source || 'hongguo',
+        from_cloud: true,
+      });
+    } else if (rowTime > (Number(prev.updated_at) || 0)) {
+      updated += 1;
+      byId.set(sid, {
+        ...prev,
+        series_title: row.series_title || prev.series_title,
+        cover: row.cover || prev.cover || '',
+        episode_count: Math.max(Number(prev.episode_count) || 0, Number(row.episode_count) || 0),
+        episode_index: Number(row.episode_index) || prev.episode_index || 1,
+        vid: String(row.vid || prev.vid || ''),
+        position: Number(row.position) || 0,
+        updated_at: rowTime,
+        from_cloud: true,
+      });
+    }
+  }
+  const next = [...byId.values()]
+    .sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0))
+    .slice(0, 120);
+  writeJson(HISTORY_KEY, next);
+  return { list: next, added, updated };
 }

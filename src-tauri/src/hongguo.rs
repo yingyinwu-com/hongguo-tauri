@@ -98,6 +98,14 @@ pub struct PlayUrlResponse {
     pub spade_a: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_path: Option<String>,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub definition: String,
+    #[serde(default)]
+    pub quality_label: String,
 }
 
 fn normalize_cover_url(raw: &str) -> String {
@@ -727,6 +735,10 @@ pub async fn fetch_play_url(series_id: &str, vid: &str) -> Result<PlayUrlRespons
                             referer: format!("{SITE_ORIGIN}/"),
                             spade_a: None,
                             local_path: None,
+                            width: 0,
+                            height: 0,
+                            definition: String::new(),
+                            quality_label: "网页".to_string(),
                         });
                     }
                 }

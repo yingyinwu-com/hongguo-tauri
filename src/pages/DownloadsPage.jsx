@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Trash2, Merge, RefreshCw, CheckCircle2, AlertCircle, Loader2, Download } from 'lucide-react';
-import { listDownloads, mergeSeries, removeDownload } from '../lib/api';
+import { Trash2, Merge, RefreshCw, CheckCircle2, AlertCircle, Loader2, Download, RotateCw } from 'lucide-react';
+import { addDownloads, getAppSettings, listDownloads, mergeSeries, removeDownload, saveAppSettings } from '../lib/api';
 
 function formatBytes(n) {
   const v = Number(n) || 0;
@@ -13,6 +13,8 @@ export default function DownloadsPage() {
   const [mergingId, setMergingId] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [quality, setQuality] = useState('auto');
+  const [allowLower, setAllowLower] = useState(true);
 
   const refresh = useCallback(async () => {
     try {
@@ -20,6 +22,36 @@ export default function DownloadsPage() {
       setTasks(res.tasks || []);
     } catch {}
   }, []);
+
+  useEffect(() => {
+    getAppSettings()
+      .then((cfg) => {
+        setQuality(cfg?.downloadQuality || 'auto');
+        setAllowLower(cfg?.allowLowerQuality !== false);
+      })
+      .catch(() => {});
+  }, []);
+
+  const updatePolicy = async (nextQuality, nextAllow) => {
+    setQuality(nextQuality);
+    setAllowLower(nextAllow);
+    try {
+      await saveAppSettings({ downloadQuality: nextQuality, allowLowerQuality: nextAllow });
+    } catch {}
+  };
+
+  const handleRetryTask = async (task) => {
+    await removeDownload(task.id);
+    await addDownloads([
+      {
+        series_id: task.series_id,
+        series_title: task.series_title,
+        episode_index: task.episode_index,
+        vid: task.vid,
+      },
+    ]);
+    refresh();
+  };
 
   useEffect(() => {
     refresh();
@@ -63,18 +95,41 @@ export default function DownloadsPage() {
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-5 p-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold tracking-tight">下载管理</h2>
-          <p className="text-xs text-muted-foreground">批量下载分集，并使用 FFmpeg 一键无损合并整剧 MP4</p>
+          <p className="text-xs text-muted-foreground">批量下载分集，并一键无损合并整剧 MP4</p>
         </div>
-        <button
-          onClick={refresh}
-          className="inline-flex items-center gap-1.5 rounded-md border bg-card px-3 py-1.5 text-xs hover:bg-accent"
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          刷新
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={quality}
+            onChange={(e) => updatePolicy(e.target.value, allowLower)}
+            className="h-8 rounded-md border bg-card px-2.5 text-xs outline-none"
+            title="下载清晰度"
+          >
+            <option value="auto">自动最高</option>
+            <option value="1080p">1080p</option>
+            <option value="720p">720p</option>
+            <option value="540p">540p</option>
+            <option value="360p">360p</option>
+          </select>
+          <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border bg-card px-2.5 text-xs">
+            <input
+              type="checkbox"
+              checked={allowLower}
+              onChange={(e) => updatePolicy(quality, e.target.checked)}
+              className="accent-primary"
+            />
+            <span>允许自动降级</span>
+          </label>
+          <button
+            onClick={refresh}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-card px-3 text-xs hover:bg-accent"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            刷新
+          </button>
+        </div>
       </div>
 
       {message && (
@@ -155,6 +210,15 @@ export default function DownloadsPage() {
                         </span>
                       </div>
                     </div>
+                    {t.status === 'failed' && (
+                      <button
+                        onClick={() => handleRetryTask(t)}
+                        className="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-primary"
+                        title="重试下载"
+                      >
+                        <RotateCw className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
                       onClick={() => handleRemove(t.id)}
                       className="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-red-400"

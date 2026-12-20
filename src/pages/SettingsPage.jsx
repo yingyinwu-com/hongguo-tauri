@@ -13,15 +13,22 @@ import {
   Sun,
   BookOpen,
   Monitor,
+  ArrowUpCircle,
+  RefreshCw,
+  RotateCcw,
 } from 'lucide-react';
 import {
+  applyHotUpdate,
+  checkForUpdates,
   clearTranscodeCache,
   downloadFfmpeg,
   getAppSettings,
   getCacheStats,
   getFfmpegStatus,
+  getHotUpdateState,
   saveAppSettings,
   setCustomFfmpegPath,
+  startHotUpdate,
 } from '../lib/api';
 import { clearSearchHistory, clearWatchHistory, getPrefs, savePrefs } from '../lib/storage';
 
@@ -45,6 +52,15 @@ const SIDEBAR_MODULES = [
   { id: 'downloads', label: '下载管理' },
   { id: 'history', label: '观看记录' },
   { id: 'favorites', label: '我的收藏' },
+  { id: 'diagnostics', label: '播放诊断' },
+];
+
+const QUALITY_OPTIONS = [
+  { value: 'auto', label: '自动最高画质' },
+  { value: '1080p', label: '1080p 超清' },
+  { value: '720p', label: '720p 高清' },
+  { value: '540p', label: '540p 标清' },
+  { value: '360p', label: '360p 流畅' },
 ];
 
 function formatBytes(n) {
@@ -53,7 +69,7 @@ function formatBytes(n) {
   return `${(v / 1048576).toFixed(1)} MB`;
 }
 
-export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs }) {
+export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialUpdateInfo, onUpdateInfo }) {
   const [localPrefs, setLocalPrefs] = useState(() => propPrefs || getPrefs());
   const prefs = propPrefs || localPrefs;
 
@@ -62,9 +78,16 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs }) {
   const [customPath, setCustomPath] = useState('');
   const [downloadDir, setDownloadDir] = useState('');
   const [autoTranscodeHevc, setAutoTranscodeHevc] = useState(false);
+  const [downloadQuality, setDownloadQuality] = useState('auto');
+  const [allowLowerQuality, setAllowLowerQuality] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+
+  // 热更新状态
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState(initialUpdateInfo || null);
+  const [hotState, setHotState] = useState({ status: 'idle', percent: 0, received_bytes: 0, total_bytes: 0, message: '', error: '' });
 
   const updatePref = (patch) => {
     if (onUpdatePrefs) {
@@ -76,16 +99,20 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs }) {
 
   const refresh = useCallback(async () => {
     try {
-      const [st, cfg, cache] = await Promise.all([
+      const [st, cfg, cache, uState] = await Promise.all([
         getFfmpegStatus(),
         getAppSettings(),
         getCacheStats().catch(() => ({ files: 0, bytes: 0 })),
+        getHotUpdateState().catch(() => ({ status: 'idle', percent: 0 })),
       ]);
       setStatus(st);
       setCustomPath(st.customPath || '');
       setDownloadDir(cfg.downloadDir || '');
       setAutoTranscodeHevc(Boolean(cfg.autoTranscodeHevc));
+      setDownloadQuality(cfg.downloadQuality || 'auto');
+      setAllowLowerQuality(cfg.allowLowerQuality !== false);
       setCacheStats(cache || { files: 0, bytes: 0 });
+      if (uState?.status) setHotState(uState);
     } catch (err) {
       setError(String(err?.message || err));
     }
@@ -100,6 +127,58 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs }) {
     const t = setInterval(refresh, 1000);
     return () => clearInterval(t);
   }, [status?.downloadState?.downloading, refresh]);
+
+  useEffect(() => {
+    if (hotState?.status !== 'downloading') return undefined;
+    const t = setInterval(async () => {
+      try {
+        const next = await getHotUpdateState();
+        setHotState(next);
+      } catch {}
+    }, 600);
+    return () => clearInterval(t);
+  }, [hotState?.status]);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await checkForUpdates();
+      setUpdateInfo(res);
+      if (onUpdateInfo) onUpdateInfo(res);
+      if (res.has_update) {
+        setNotice(`发现新版本 v${res.latest_version}（命中：${res.hit_source}，${res.latency_ms}ms）`);
+      } else if (res.hit_source) {
+        setNotice(`当前已是最新版本 v${res.current_version}（检测节点：${res.hit_source}）`);
+      } else {
+        setError('所有更新检测节点均不可用，请稍后重试');
+      }
+    } catch (err) {
+      setError(String(err?.message || err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleStartHotUpdate = async () => {
+    setError('');
+    setNotice('');
+    try {
+      const st = await startHotUpdate();
+      setHotState(st);
+    } catch (err) {
+      setError(String(err?.message || err));
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    try {
+      await applyHotUpdate();
+    } catch (err) {
+      setError(String(err?.message || err));
+    }
+  };
 
   const handleSaveFfmpeg = async () => {
     setSaving(true);
@@ -132,7 +211,12 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs }) {
     setError('');
     setNotice('');
     try {
-      await saveAppSettings({ downloadDir, autoTranscodeHevc });
+      await saveAppSettings({
+        downloadDir,
+        autoTranscodeHevc,
+        downloadQuality,
+        allowLowerQuality,
+      });
       setNotice('设置已保存');
     } catch (err) {
       setError(String(err?.message || err));
@@ -156,8 +240,8 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs }) {
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-6 p-6">
       <div>
-        <h2 className="text-xl font-semibold tracking-tight">设置</h2>
-        <p className="text-xs text-muted-foreground">外观主题、侧边栏定制、组件管理与本地缓存清理</p>
+        <h2 className="text-xl font-semibold tracking-tight">偏好设置</h2>
+        <p className="text-xs text-muted-foreground">版本更新、外观主题、下载画质策略与本地缓存管理</p>
       </div>
 
       {notice && (
@@ -172,6 +256,108 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs }) {
           <span>{error}</span>
         </div>
       )}
+
+      {/* 版本与热更新 */}
+      <section className="space-y-4 rounded-xl border border-border/70 bg-card/75 p-5 backdrop-blur-md">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              <ArrowUpCircle className="h-4 w-4 text-primary" />
+              版本与热更新
+            </h3>
+            <p className="mt-1 text-xs text-muted-foreground">
+              当前版本：v{updateInfo?.current_version || '0.2.0'}
+              {updateInfo?.hit_source ? ` · 检测节点：${updateInfo.hit_source}（${updateInfo.latency_ms}ms）` : ''}
+            </p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              默认并行检测 Gcore 加速节点、多路 CDN 与官方源，自动选择最快可用通道。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCheckUpdate}
+              disabled={checkingUpdate || hotState?.status === 'downloading'}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-background px-3 text-xs font-medium hover:bg-accent disabled:opacity-50"
+            >
+              {checkingUpdate ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+              {checkingUpdate ? '并行检测中...' : '检查更新'}
+            </button>
+            {updateInfo?.has_update && updateInfo.can_hot_update && hotState?.status !== 'ready' && (
+              <button
+                type="button"
+                onClick={handleStartHotUpdate}
+                disabled={hotState?.status === 'downloading'}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+              >
+                {hotState?.status === 'downloading' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                {hotState?.status === 'downloading' ? '下载更新中...' : `下载 v${updateInfo.latest_version}`}
+              </button>
+            )}
+            {hotState?.status === 'ready' && (
+              <button
+                type="button"
+                onClick={handleApplyUpdate}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-medium text-white hover:opacity-90"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                立即重启安装
+              </button>
+            )}
+          </div>
+        </div>
+
+        {(hotState?.status === 'downloading' || hotState?.status === 'ready' || hotState?.error) && (
+          <div className="space-y-1.5 rounded-md bg-muted/40 p-3 text-xs">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+              <div className="h-full bg-primary transition-all" style={{ width: `${hotState.percent || 0}%` }} />
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <span className={hotState.error ? 'text-red-400' : ''}>
+                {hotState.error || hotState.message}
+              </span>
+              {hotState.total_bytes > 0 && (
+                <span className="tabular-nums">
+                  {formatBytes(hotState.received_bytes)} / {formatBytes(hotState.total_bytes)}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {updateInfo?.has_update && updateInfo.release_notes && (
+          <div className="rounded-lg border border-primary/25 bg-primary/5 p-3 text-xs">
+            <div className="font-medium text-primary">新版本 v{updateInfo.latest_version} 更新说明</div>
+            <p className="mt-1 whitespace-pre-wrap leading-relaxed text-muted-foreground">{updateInfo.release_notes}</p>
+            {!updateInfo.can_hot_update && updateInfo.release_url && (
+              <a
+                href={updateInfo.release_url}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-2 inline-block text-primary underline underline-offset-2"
+              >
+                打开发布页面手动下载
+              </a>
+            )}
+          </div>
+        )}
+
+        {Array.isArray(updateInfo?.mirrors) && updateInfo.mirrors.length > 0 && (
+          <div className="grid grid-cols-1 gap-1.5 pt-1 text-[11px] sm:grid-cols-2">
+            {updateInfo.mirrors.map((m) => (
+              <div
+                key={m.name}
+                className="flex items-center justify-between rounded-md border border-border/60 bg-background/50 px-2.5 py-1.5"
+              >
+                <span className="truncate">{m.name}</span>
+                <span className={m.ok ? 'shrink-0 tabular-nums text-emerald-500' : 'shrink-0 text-muted-foreground'}>
+                  {m.ok ? `${m.latency_ms}ms · v${m.version}` : '不可达'}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* 主题配色预设 */}
       <section className="space-y-4 rounded-xl border border-border/70 bg-card/75 p-5 backdrop-blur-md">
@@ -236,13 +422,81 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs }) {
         </div>
       </section>
 
-      {/* FFmpeg 管理卡片 */}
+      {/* 下载与播放兼容性 */}
+      <section className="space-y-4 rounded-xl border border-border/70 bg-card/75 p-5 backdrop-blur-md">
+        <h3 className="text-sm font-semibold">下载画质与兼容播放</h3>
+        <div className="space-y-2">
+          <label className="text-xs font-medium">默认下载目录</label>
+          <input
+            type="text"
+            value={downloadDir}
+            onChange={(e) => setDownloadDir(e.target.value)}
+            className="w-full rounded-md border bg-background px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-primary/40"
+          />
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium">默认下载清晰度</label>
+            <select
+              value={downloadQuality}
+              onChange={(e) => setDownloadQuality(e.target.value)}
+              className="h-9 w-full rounded-md border bg-background px-3 text-xs outline-none focus:ring-2 focus:ring-primary/40"
+            >
+              {QUALITY_OPTIONS.map((q) => (
+                <option key={q.value} value={q.value}>
+                  {q.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-md border p-3 hover:bg-accent/30">
+            <input
+              type="checkbox"
+              checked={allowLowerQuality}
+              onChange={(e) => setAllowLowerQuality(e.target.checked)}
+              className="mt-0.5 accent-primary"
+            />
+            <div>
+              <p className="text-xs font-medium">允许自动降级下载低画质</p>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                关闭后会严格按所选清晰度下载，未获取到目标画质时直接报错，不会自动落盘低画质文件。
+              </p>
+            </div>
+          </label>
+        </div>
+        <label className="flex cursor-pointer items-start gap-3 rounded-md border p-3 hover:bg-accent/30">
+          <input
+            type="checkbox"
+            checked={autoTranscodeHevc}
+            onChange={(e) => setAutoTranscodeHevc(e.target.checked)}
+            className="mt-0.5 accent-primary"
+          />
+          <div>
+            <p className="text-xs font-medium">高清兼容编码自动转码</p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              开启后，遇到仅高清兼容编码片源时自动转码为通用格式缓存播放（首次转码需等待数秒）。
+            </p>
+          </div>
+        </label>
+        <div className="flex justify-end">
+          <button
+            onClick={handleSaveSettings}
+            disabled={saving}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+          >
+            <Save className="h-3.5 w-3.5" />
+            保存设置
+          </button>
+        </div>
+      </section>
+
+      {/* 视频组件管理卡片 */}
       <section className="space-y-4 rounded-xl border border-border/70 bg-card/75 p-5 backdrop-blur-md">
         <div className="flex items-start justify-between gap-3">
           <div>
             <h3 className="flex items-center gap-2 text-sm font-semibold">
               <FolderCog className="h-4 w-4 text-primary" />
-              FFmpeg 组件（合并整剧 / HEVC 转码 H.264）
+              转码与合并组件（整剧无损合并 / 兼容转码）
             </h3>
             <p className="mt-1 text-xs text-muted-foreground">
               当前状态：
@@ -258,10 +512,10 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs }) {
           <button
             onClick={handleDownloadFfmpeg}
             disabled={dl.downloading}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-primary px-3.5 py-2 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
           >
             {dl.downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-            {dl.downloading ? '正在下载...' : '按需下载 FFmpeg'}
+            {dl.downloading ? '正在下载...' : '按需下载组件'}
           </button>
         </div>
 
@@ -277,7 +531,7 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs }) {
         )}
 
         <div className="space-y-2 border-t pt-4">
-          <label className="text-xs font-medium">指定本地已有 FFmpeg 路径（可选，留空则自动探测）</label>
+          <label className="text-xs font-medium">指定本地已有组件路径（可选，留空则自动探测）</label>
           <div className="flex gap-2">
             <input
               type="text"
@@ -297,44 +551,6 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs }) {
         </div>
       </section>
 
-      {/* 下载与播放兼容性 */}
-      <section className="space-y-4 rounded-xl border border-border/70 bg-card/75 p-5 backdrop-blur-md">
-        <h3 className="text-sm font-semibold">下载与兼容播放</h3>
-        <div className="space-y-2">
-          <label className="text-xs font-medium">默认下载目录</label>
-          <input
-            type="text"
-            value={downloadDir}
-            onChange={(e) => setDownloadDir(e.target.value)}
-            className="w-full rounded-md border bg-background px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-primary/40"
-          />
-        </div>
-        <label className="flex cursor-pointer items-start gap-3 rounded-md border p-3 hover:bg-accent/30">
-          <input
-            type="checkbox"
-            checked={autoTranscodeHevc}
-            onChange={(e) => setAutoTranscodeHevc(e.target.checked)}
-            className="mt-0.5 accent-primary"
-          />
-          <div>
-            <p className="text-xs font-medium">HEVC (H.265) 自动兼容转码 H.264</p>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">
-              开启后，遇到 HEVC 全集片源时自动调用 FFmpeg 转码为通用 H.264 缓存播放（首次转码需等待数秒）。
-            </p>
-          </div>
-        </label>
-        <div className="flex justify-end">
-          <button
-            onClick={handleSaveSettings}
-            disabled={saving}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-          >
-            <Save className="h-3.5 w-3.5" />
-            保存设置
-          </button>
-        </div>
-      </section>
-
       {/* 缓存与本地记录清理 */}
       <section className="space-y-3 rounded-xl border border-border/70 bg-card/75 p-5 backdrop-blur-md">
         <h3 className="flex items-center gap-2 text-sm font-semibold">
@@ -347,7 +563,7 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs }) {
             onClick={handleClearTranscode}
             className="inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-2 text-xs hover:bg-accent"
           >
-            清理转码缓存（{cacheStats.files} 个 / {formatBytes(cacheStats.bytes)}）
+            清理媒体缓存（{cacheStats.files} 个 / {formatBytes(cacheStats.bytes)}）
           </button>
           <button
             type="button"
