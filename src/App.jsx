@@ -1,0 +1,274 @@
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Flame,
+  Search,
+  Clock,
+  Heart,
+  Download,
+  Settings,
+  Moon,
+  Sun,
+  BookOpen,
+  Monitor,
+  Play,
+  Loader2,
+  Sparkles,
+} from 'lucide-react';
+import { getFavorites, getPrefs, markFavoriteSeen, savePrefs, toggleFavorite } from './lib/storage';
+
+// 按路由懒加载，确保首屏冷启动极快
+const BrowsePage = lazy(() => import('./pages/BrowsePage.jsx'));
+const SearchPage = lazy(() => import('./pages/SearchPage.jsx'));
+const HistoryPage = lazy(() => import('./pages/HistoryPage.jsx'));
+const DownloadsPage = lazy(() => import('./pages/DownloadsPage.jsx'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage.jsx'));
+const PlayerModal = lazy(() => import('./pages/PlayerModal.jsx'));
+
+const NAV_GROUPS = [
+  {
+    title: '探索',
+    items: [
+      { id: 'browse', label: '发现热播', icon: Flame },
+      { id: 'search', label: '搜索短剧', icon: Search },
+    ],
+  },
+  {
+    title: '片库',
+    items: [
+      { id: 'favorites', label: '我的收藏', icon: Heart },
+      { id: 'history', label: '观看记录', icon: Clock },
+      { id: 'downloads', label: '下载管理', icon: Download },
+    ],
+  },
+  {
+    title: '系统',
+    items: [{ id: 'settings', label: '偏好设置', icon: Settings }],
+  },
+];
+
+const TAB_TITLE = {
+  browse: '发现热播',
+  search: '搜索短剧',
+  downloads: '下载管理',
+  history: '观看记录',
+  favorites: '我的收藏',
+  settings: '偏好设置',
+};
+
+const THEME_CYCLE = ['dark', 'light', 'ink', 'system'];
+const THEME_META = {
+  dark: { label: '深色', icon: Moon },
+  light: { label: '浅色', icon: Sun },
+  ink: { label: '墨水', icon: BookOpen },
+  system: { label: '系统', icon: Monitor },
+};
+
+function applyThemeClass(theme) {
+  const root = document.documentElement;
+  root.classList.remove('dark', 'theme-ink');
+  if (theme === 'dark') root.classList.add('dark');
+  else if (theme === 'ink') root.classList.add('theme-ink');
+  else if (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+    root.classList.add('dark');
+  }
+}
+
+function PageFallback() {
+  return (
+    <div className="flex h-full min-h-[360px] items-center justify-center text-muted-foreground">
+      <Loader2 className="mr-2 h-4 w-4 animate-spin text-primary" />
+      <span className="text-xs tracking-wide">正在加载...</span>
+    </div>
+  );
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState('browse');
+  const [prefs, setPrefs] = useState(() => getPrefs());
+  const [selectedDrama, setSelectedDrama] = useState(null);
+  const [favorites, setFavorites] = useState(() => getFavorites());
+
+  useEffect(() => {
+    applyThemeClass(prefs.theme);
+    if (prefs.theme !== 'system' || !window.matchMedia) return undefined;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = () => applyThemeClass('system');
+    mq.addEventListener?.('change', handler);
+    return () => mq.removeEventListener?.('change', handler);
+  }, [prefs.theme]);
+
+  const handleUpdatePrefs = useCallback((patch) => {
+    setPrefs(savePrefs(patch));
+  }, []);
+
+  const cycleTheme = () => {
+    const idx = THEME_CYCLE.indexOf(prefs.theme);
+    handleUpdatePrefs({ theme: THEME_CYCLE[(idx + 1) % THEME_CYCLE.length] });
+  };
+
+  const favoriteIds = useMemo(() => new Set(favorites.map((item) => item.series_id)), [favorites]);
+  const updatedFavCount = useMemo(
+    () => favorites.filter((item) => Number(item.new_episodes) > 0 || item.sequel_hint).length,
+    [favorites]
+  );
+
+  const handleToggleFavorite = (drama) => {
+    const { list } = toggleFavorite(drama);
+    setFavorites(list);
+  };
+
+  const handleSeriesSeen = useCallback((seriesId, episodeCount) => {
+    setFavorites(markFavoriteSeen(seriesId, episodeCount));
+  }, []);
+
+  const themeInfo = THEME_META[prefs.theme] || THEME_META.dark;
+  const ThemeIcon = themeInfo.icon;
+
+  return (
+    <div className="ambient-bg flex h-screen w-screen overflow-hidden bg-background text-foreground">
+      {/* 现代毛玻璃侧边导航 */}
+      <aside className="flex w-[212px] shrink-0 flex-col border-r border-border/70 bg-card/55 px-3 py-4 backdrop-blur-xl select-none">
+        <div className="mb-6 flex items-center gap-2.5 px-2">
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-primary via-rose-500 to-orange-400 text-white shadow-md shadow-primary/25">
+            <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+          </div>
+          <div className="min-w-0 leading-tight">
+            <div className="flex items-center gap-1">
+              <span className="truncate text-[14px] font-semibold tracking-tight">红果短剧</span>
+            </div>
+            <span className="text-[10px] font-medium tracking-wide text-muted-foreground">极速影院</span>
+          </div>
+        </div>
+
+        <nav className="flex flex-1 flex-col gap-5 overflow-y-auto pr-0.5">
+          {NAV_GROUPS.map((group) => {
+            const visibleItems = group.items.filter(
+              (item) => item.id === 'settings' || prefs.sidebarVisible?.[item.id] !== false
+            );
+            if (!visibleItems.length) return null;
+            return (
+              <div key={group.title} className="flex flex-col gap-1">
+                <span className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/70">
+                  {group.title}
+                </span>
+                {visibleItems.map(({ id, label, icon: Icon }) => {
+                  const active = activeTab === id;
+                  return (
+                    <button
+                      key={id}
+                      onClick={() => setActiveTab(id)}
+                      className={`group relative flex items-center justify-between rounded-lg px-2.5 py-2 text-[13px] transition-all duration-150 ${
+                        active
+                          ? 'bg-primary/12 font-semibold text-foreground shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.25)]'
+                          : 'text-muted-foreground hover:bg-secondary/70 hover:text-foreground'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon
+                          className={`h-4 w-4 shrink-0 transition-colors ${
+                            active ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground'
+                          }`}
+                        />
+                        <span>{label}</span>
+                      </span>
+                      {id === 'favorites' && updatedFavCount > 0 && (
+                        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground tabular-nums shadow-sm">
+                          {updatedFavCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </nav>
+
+        <div className="mt-3 rounded-xl border border-border/70 bg-background/50 p-2">
+          <button
+            onClick={cycleTheme}
+            className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
+            title="点击切换外观主题"
+          >
+            <span className="flex items-center gap-2">
+              <ThemeIcon className="h-3.5 w-3.5 text-primary" />
+              <span>{themeInfo.label}外观</span>
+            </span>
+            <Sparkles className="h-3 w-3 text-muted-foreground" />
+          </button>
+        </div>
+      </aside>
+
+      {/* 主内容区 */}
+      <main className="flex flex-1 flex-col overflow-hidden">
+        {/* 极简通透顶部工具栏 */}
+        <header className="flex h-13 shrink-0 items-center justify-between border-b border-border/60 bg-background/60 px-6 py-2.5 backdrop-blur-xl">
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-[14px] font-semibold tracking-tight">{TAB_TITLE[activeTab]}</h2>
+          </div>
+          <div className="flex items-center gap-2">
+            {activeTab !== 'search' && (
+              <button
+                onClick={() => setActiveTab('search')}
+                className="inline-flex h-8 w-52 items-center justify-between rounded-lg border border-border/80 bg-card/70 px-3 text-xs text-muted-foreground transition-all hover:border-primary/40 hover:bg-card hover:text-foreground"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Search className="h-3.5 w-3.5" />
+                  <span>搜索短剧、题材...</span>
+                </span>
+                <kbd className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  搜
+                </kbd>
+              </button>
+            )}
+          </div>
+        </header>
+
+        <div key={activeTab} className="animate-page-in flex-1 overflow-y-auto">
+          <Suspense fallback={<PageFallback />}>
+            {activeTab === 'browse' && (
+              <BrowsePage
+                onSelectDrama={setSelectedDrama}
+                favoriteIds={favoriteIds}
+                onToggleFavorite={handleToggleFavorite}
+              />
+            )}
+            {activeTab === 'search' && (
+              <SearchPage
+                onSelectDrama={setSelectedDrama}
+                favoriteIds={favoriteIds}
+                onToggleFavorite={handleToggleFavorite}
+              />
+            )}
+            {(activeTab === 'history' || activeTab === 'favorites') && (
+              <HistoryPage
+                mode={activeTab}
+                favorites={favorites}
+                onFavoritesChange={setFavorites}
+                onSelectDrama={setSelectedDrama}
+                onToggleFavorite={handleToggleFavorite}
+              />
+            )}
+            {activeTab === 'downloads' && <DownloadsPage />}
+            {activeTab === 'settings' && (
+              <SettingsPage prefs={prefs} onUpdatePrefs={handleUpdatePrefs} />
+            )}
+          </Suspense>
+        </div>
+      </main>
+
+      {/* 播放弹窗 */}
+      {selectedDrama && (
+        <Suspense fallback={null}>
+          <PlayerModal
+            drama={selectedDrama}
+            isFavorited={favoriteIds.has(selectedDrama.series_id)}
+            onToggleFavorite={handleToggleFavorite}
+            onSeriesSeen={handleSeriesSeen}
+            onClose={() => setSelectedDrama(null)}
+          />
+        </Suspense>
+      )}
+    </div>
+  );
+}

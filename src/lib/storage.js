@@ -1,0 +1,149 @@
+const HISTORY_KEY = 'hg_tauri_history_v1';
+const FAVORITES_KEY = 'hg_tauri_favorites_v1';
+const SEARCH_HISTORY_KEY = 'hg_tauri_search_history_v1';
+const PREFS_KEY = 'hg_tauri_prefs_v1';
+const FIT_MODE_KEY = 'hg_tauri_fit_modes_v1';
+
+export const DEFAULT_PREFS = {
+  theme: 'dark', // 'dark' | 'light' | 'ink' | 'system'
+  danmakuEnabled: true,
+  danmakuOpacity: 0.85,
+  danmakuFontSize: 16,
+  danmakuBlockedWords: [],
+  sidebarVisible: {
+    browse: true,
+    search: true,
+    downloads: true,
+    history: true,
+    favorites: true,
+    settings: true,
+  },
+};
+
+function readJson(key, fallback) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(key, value) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {}
+}
+
+export function getPrefs() {
+  const saved = readJson(PREFS_KEY, {});
+  return {
+    ...DEFAULT_PREFS,
+    ...saved,
+    sidebarVisible: {
+      ...DEFAULT_PREFS.sidebarVisible,
+      ...(saved?.sidebarVisible || {}),
+    },
+    danmakuBlockedWords: Array.isArray(saved?.danmakuBlockedWords) ? saved.danmakuBlockedWords : [],
+  };
+}
+
+export function savePrefs(patch) {
+  const current = getPrefs();
+  const next = {
+    ...current,
+    ...patch,
+    sidebarVisible: {
+      ...current.sidebarVisible,
+      ...(patch?.sidebarVisible || {}),
+    },
+  };
+  writeJson(PREFS_KEY, next);
+  return next;
+}
+
+export function getSeriesFitMode(seriesId) {
+  const map = readJson(FIT_MODE_KEY, {});
+  return map[seriesId] === 'cover' ? 'cover' : 'contain';
+}
+
+export function saveSeriesFitMode(seriesId, mode) {
+  const map = readJson(FIT_MODE_KEY, {});
+  map[seriesId] = mode === 'cover' ? 'cover' : 'contain';
+  writeJson(FIT_MODE_KEY, map);
+  return map[seriesId];
+}
+
+export function getWatchHistory() {
+  return readJson(HISTORY_KEY, []);
+}
+
+export function saveWatchProgress(entry) {
+  const list = getWatchHistory().filter((item) => item.series_id !== entry.series_id);
+  const next = [{ ...entry, updated_at: Date.now() }, ...list].slice(0, 80);
+  writeJson(HISTORY_KEY, next);
+  return next;
+}
+
+export function removeWatchHistory(seriesId) {
+  const next = getWatchHistory().filter((item) => item.series_id !== seriesId);
+  writeJson(HISTORY_KEY, next);
+  return next;
+}
+
+export function clearWatchHistory() {
+  writeJson(HISTORY_KEY, []);
+  return [];
+}
+
+export function getFavorites() {
+  return readJson(FAVORITES_KEY, []);
+}
+
+export function toggleFavorite(drama) {
+  const list = getFavorites();
+  const exists = list.some((item) => item.series_id === drama.series_id);
+  const next = exists
+    ? list.filter((item) => item.series_id !== drama.series_id)
+    : [{ ...drama, saved_at: Date.now(), last_known_count: Number(drama.episode_count) || 0, new_episodes: 0, sequel_hint: '' }, ...list].slice(0, 120);
+  writeJson(FAVORITES_KEY, next);
+  return { list: next, favorited: !exists };
+}
+
+export function updateFavoritesList(next) {
+  writeJson(FAVORITES_KEY, next);
+  return next;
+}
+
+export function markFavoriteSeen(seriesId, episodeCount) {
+  const list = getFavorites();
+  const next = list.map((item) =>
+    item.series_id === seriesId
+      ? {
+          ...item,
+          episode_count: Math.max(Number(item.episode_count) || 0, Number(episodeCount) || 0),
+          last_known_count: Math.max(Number(item.last_known_count) || 0, Number(episodeCount) || 0),
+          new_episodes: 0,
+        }
+      : item
+  );
+  writeJson(FAVORITES_KEY, next);
+  return next;
+}
+
+export function getSearchHistory() {
+  return readJson(SEARCH_HISTORY_KEY, []);
+}
+
+export function pushSearchHistory(keyword) {
+  const kw = String(keyword || '').trim();
+  if (!kw) return getSearchHistory();
+  const next = [kw, ...getSearchHistory().filter((x) => x !== kw)].slice(0, 12);
+  writeJson(SEARCH_HISTORY_KEY, next);
+  return next;
+}
+
+export function clearSearchHistory() {
+  writeJson(SEARCH_HISTORY_KEY, []);
+  return [];
+}

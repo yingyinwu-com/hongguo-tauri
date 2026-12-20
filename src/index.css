@@ -1,0 +1,174 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /* 现代浅色（云白 + 柔和层级） */
+  :root {
+    --background: 0 0% 98%;
+    --foreground: 240 10% 8%;
+    --card: 0 0% 100%;
+    --card-foreground: 240 10% 8%;
+    --primary: 346 84% 52%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 240 5% 94%;
+    --secondary-foreground: 240 10% 12%;
+    --muted: 240 5% 93%;
+    --muted-foreground: 240 4% 46%;
+    --accent: 240 5% 91%;
+    --accent-foreground: 240 10% 8%;
+    --border: 240 6% 89%;
+    --input: 240 6% 89%;
+    --ring: 346 84% 52%;
+    --radius: 0.75rem;
+  }
+
+  /* 护眼墨水 */
+  .theme-ink {
+    --background: 40 28% 94%;
+    --foreground: 28 22% 14%;
+    --card: 40 30% 97%;
+    --card-foreground: 28 22% 14%;
+    --primary: 20 68% 44%;
+    --primary-foreground: 40 40% 98%;
+    --secondary: 38 18% 88%;
+    --secondary-foreground: 28 22% 16%;
+    --muted: 38 18% 89%;
+    --muted-foreground: 30 12% 40%;
+    --accent: 36 18% 84%;
+    --accent-foreground: 28 22% 14%;
+    --border: 34 15% 81%;
+    --input: 34 15% 81%;
+    --ring: 20 68% 44%;
+    --radius: 0.75rem;
+  }
+
+  /* 电影级深色（曜石黑 + 绯红强调 + 微弱环境光） */
+  .dark {
+    --background: 240 10% 4%;           /* #09090b */
+    --foreground: 0 0% 96%;
+    --card: 240 8% 8%;                  /* #131316 */
+    --card-foreground: 0 0% 96%;
+    --primary: 346 87% 58%;             /* #f43f5e */
+    --primary-foreground: 0 0% 100%;
+    --secondary: 240 6% 14%;
+    --secondary-foreground: 0 0% 94%;
+    --muted: 240 6% 12%;
+    --muted-foreground: 240 5% 62%;
+    --accent: 240 6% 16%;
+    --accent-foreground: 0 0% 98%;
+    --border: 240 6% 15%;
+    --input: 240 6% 16%;
+    --ring: 346 87% 58%;
+    --radius: 0.75rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-size: 14px;
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+}
+
+/* 顶部柔和氛围光 */
+.ambient-bg {
+  background-image:
+    radial-gradient(64rem 26rem at 78% -12%, hsl(var(--primary) / 0.13), transparent 65%),
+    radial-gradient(48rem 22rem at 12% -18%, hsl(220 90% 58% / 0.08), transparent 62%);
+  background-attachment: fixed;
+}
+
+.dark .ambient-bg {
+  background-image:
+    radial-gradient(68rem 28rem at 80% -10%, hsl(346 87% 58% / 0.15), transparent 62%),
+    radial-gradient(44rem 22rem at 8% -14%, hsl(222 84% 58% / 0.09), transparent 60%);
+}
+
+/* 现代毛玻璃分段控件 */
+.mygo-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background-color: hsl(var(--secondary) / 0.75);
+  border: 1px solid hsl(var(--border) / 0.8);
+  backdrop-filter: blur(12px);
+}
+
+.mygo-segmented-btn {
+  border-radius: 7px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  transition: all 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mygo-segmented-btn[data-active='true'] {
+  background-color: hsl(var(--background));
+  color: hsl(var(--foreground));
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18), 0 0 0 1px hsl(var(--border) / 0.5);
+}
+
+.mygo-segmented-btn[data-active='false'] {
+  color: hsl(var(--muted-foreground));
+}
+
+.mygo-segmented-btn[data-active='false']:hover {
+  color: hsl(var(--foreground));
+}
+
+/* 入场微动画 */
+@keyframes page-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-page-in {
+  animation: page-fade-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes danmaku-scroll {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(calc(-100% - 100vw));
+  }
+}
+
+.danmaku-track-item {
+  animation-name: danmaku-scroll;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+  white-space: nowrap;
+  left: 100%;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9), 0 0 6px rgba(0, 0, 0, 0.65);
+}
+
+/* 精致细滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: hsl(var(--muted-foreground) / 0.22);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.42);
+}

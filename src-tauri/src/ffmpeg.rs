@@ -1,0 +1,1250 @@
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+use tokio::sync::{Mutex, Notify};
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const FFMPEG_WIN_URL: &str =
+    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+const MAX_CONCURRENT_DOWNLOADS: usize = 2;
+
+fn data_dir() -> PathBuf {
+    let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let dir = base.join(".data");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn settings_file() -> PathBuf {
+    data_dir().join("settings.json")
+}
+
+fn tools_ffmpeg_dir() -> PathBuf {
+    let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let dir = base.join(".tools").join("ffmpeg");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn managed_ffmpeg_bin() -> PathBuf {
+    let name = if cfg!(target_os = "windows") {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    tools_ffmpeg_dir().join(name)
+}
+
+fn transcode_cache_dir() -> PathBuf {
+    let dir = data_dir().join("transcode-cache");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn default_download_dir() -> PathBuf {
+    let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    base.join("downloads")
+}
+
+fn http_client() -> &'static Client {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        Client::builder()
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+            .timeout(Duration::from_secs(600))
+            .build()
+            .expect("failed to build ffmpeg http client")
+    })
+}
+
+fn safe_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+                || (c as u32) < 0x20
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "未命名".to_string()
+    } else {
+        trimmed.chars().take(80).collect()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    #[serde(default)]
+    pub ffmpeg_path: String,
+    #[serde(default)]
+    pub download_dir: String,
+    #[serde(default)]
+    pub auto_transcode_hevc: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            ffmpeg_path: String::new(),
+            download_dir: default_download_dir().to_string_lossy().to_string(),
+            auto_transcode_hevc: false,
+        }
+    }
+}
+
+pub fn load_settings() -> AppSettings {
+    let path = settings_file();
+    if let Ok(content) = std::fs::read_to_string(&path) {
+        if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&content) {
+            if parsed.download_dir.trim().is_empty() {
+                parsed.download_dir = default_download_dir().to_string_lossy().to_string();
+            }
+            return parsed;
+        }
+    }
+    AppSettings::default()
+}
+
+pub fn save_settings(patch: serde_json::Value) -> Result<AppSettings, String> {
+    let mut current = serde_json::to_value(load_settings()).map_err(|e| e.to_string())?;
+    if let (Some(dst), Some(src)) = (current.as_object_mut(), patch.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    let next: AppSettings = serde_json::from_value(current).map_err(|e| e.to_string())?;
+    let serialized = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
+    std::fs::write(settings_file(), serialized).map_err(|e| format!("保存设置失败: {e}"))?;
+    Ok(next)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FfmpegDownloadState {
+    pub downloading: bool,
+    pub progress: u32,
+    pub status: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FfmpegStatus {
+    pub available: bool,
+    pub source: String,
+    pub path: String,
+    pub version: String,
+    pub custom_path: String,
+    pub managed_path: String,
+    pub download_state: FfmpegDownloadState,
+}
+
+fn dl_state() -> &'static Mutex<FfmpegDownloadState> {
+    static STATE: OnceLock<Mutex<FfmpegDownloadState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(FfmpegDownloadState::default()))
+}
+
+fn hidden_cmd(bin: &str) -> Command {
+    let mut cmd = Command::new(bin);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+async fn probe_ffmpeg_binary(bin: &str) -> Option<(String, String)> {
+    let trimmed = bin.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(4),
+        hidden_cmd(trimmed)
+            .arg("-version")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first = stdout.lines().next().unwrap_or("").trim();
+    let version = first
+        .split_whitespace()
+        .nth(2)
+        .unwrap_or(first)
+        .chars()
+        .take(48)
+        .collect::<String>();
+    Some((trimmed.to_string(), version))
+}
+
+pub async fn get_ffmpeg_status() -> FfmpegStatus {
+    let settings = load_settings();
+    let managed = managed_ffmpeg_bin();
+    let managed_str = managed.to_string_lossy().to_string();
+
+    let mut found: Option<(String, String)> = None;
+    let mut source = "none";
+
+    if !settings.ffmpeg_path.is_empty() {
+        if let Some(hit) = probe_ffmpeg_binary(&settings.ffmpeg_path).await {
+            found = Some(hit);
+            source = "custom";
+        }
+    }
+    if found.is_none() && managed.exists() {
+        if let Some(hit) = probe_ffmpeg_binary(&managed_str).await {
+            found = Some(hit);
+            source = "managed";
+        }
+    }
+    if found.is_none() {
+        if let Some(hit) = probe_ffmpeg_binary("ffmpeg").await {
+            found = Some(hit);
+            source = "system";
+        }
+    }
+
+    let state = dl_state().lock().await.clone();
+    FfmpegStatus {
+        available: found.is_some(),
+        source: source.to_string(),
+        path: found.as_ref().map(|x| x.0.clone()).unwrap_or_default(),
+        version: found.as_ref().map(|x| x.1.clone()).unwrap_or_default(),
+        custom_path: settings.ffmpeg_path,
+        managed_path: managed_str,
+        download_state: state,
+    }
+}
+
+pub async fn validate_and_save_ffmpeg_path(custom_path: &str) -> Result<FfmpegStatus, String> {
+    let trimmed = custom_path.trim().trim_matches('"').trim_matches('\'');
+    if trimmed.is_empty() {
+        save_settings(serde_json::json!({ "ffmpegPath": "" }))?;
+        return Ok(get_ffmpeg_status().await);
+    }
+    if probe_ffmpeg_binary(trimmed).await.is_none() {
+        return Err("指定路径不是有效的 FFmpeg 可执行文件，请检查路径是否正确".to_string());
+    }
+    save_settings(serde_json::json!({ "ffmpegPath": trimmed }))?;
+    Ok(get_ffmpeg_status().await)
+}
+
+fn find_exe_recursive(dir: &Path, target: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if let Some(hit) = find_exe_recursive(&p, target) {
+                return Some(hit);
+            }
+        } else if p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.eq_ignore_ascii_case(target))
+            .unwrap_or(false)
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub async fn start_ffmpeg_download() -> FfmpegDownloadState {
+    {
+        let guard = dl_state().lock().await;
+        if guard.downloading {
+            return guard.clone();
+        }
+    }
+    if !cfg!(target_os = "windows") {
+        let mut guard = dl_state().lock().await;
+        *guard = FfmpegDownloadState {
+            downloading: false,
+            progress: 0,
+            status: String::new(),
+            error: "当前自动下载仅支持 Windows，请手动指定本地 FFmpeg 路径".to_string(),
+        };
+        return guard.clone();
+    }
+
+    let initial = FfmpegDownloadState {
+        downloading: true,
+        progress: 0,
+        status: "正在连接 FFmpeg 下载源...".to_string(),
+        error: String::new(),
+    };
+    *dl_state().lock().await = initial.clone();
+
+    tokio::spawn(async move {
+        let tmp_zip = data_dir().join("ffmpeg-download.zip");
+        let tmp_extract = data_dir().join("ffmpeg-extract");
+        let result: Result<(), String> = async {
+            let mut resp = http_client()
+                .get(FFMPEG_WIN_URL)
+                .send()
+                .await
+                .map_err(|e| format!("下载连接失败: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("下载失败: HTTP {}", resp.status()));
+            }
+            let total = resp.content_length().unwrap_or(0);
+            let mut received: u64 = 0;
+            let mut file = tokio::fs::File::create(&tmp_zip)
+                .await
+                .map_err(|e| format!("创建临时文件失败: {e}"))?;
+
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .map_err(|e| format!("读取下载流失败: {e}"))?
+            {
+                received += chunk.len() as u64;
+                file.write_all(&chunk)
+                    .await
+                    .map_err(|e| format!("写入临时文件失败: {e}"))?;
+                if total > 0 {
+                    let progress = ((received * 90) / total).min(90) as u32;
+                    let mut st = dl_state().lock().await;
+                    st.progress = progress;
+                    st.status = format!(
+                        "正在下载 {:.1} / {:.1} MB",
+                        received as f64 / 1_048_576.0,
+                        total as f64 / 1_048_576.0
+                    );
+                }
+            }
+            file.flush().await.map_err(|e| e.to_string())?;
+            drop(file);
+
+            {
+                let mut st = dl_state().lock().await;
+                st.progress = 92;
+                st.status = "正在解压 ffmpeg.exe...".to_string();
+            }
+            if tmp_extract.exists() {
+                let _ = tokio::fs::remove_dir_all(&tmp_extract).await;
+            }
+            let zip_escaped = tmp_zip.to_string_lossy().replace('\'', "''");
+            let ext_escaped = tmp_extract.to_string_lossy().replace('\'', "''");
+            let ps_script = format!(
+                "Expand-Archive -Path '{zip_escaped}' -DestinationPath '{ext_escaped}' -Force"
+            );
+            let output = hidden_cmd("powershell.exe")
+                .args(["-NoProfile", "-Command", &ps_script])
+                .output()
+                .await
+                .map_err(|e| format!("调用解压命令失败: {e}"))?;
+            if !output.status.success() {
+                return Err(format!(
+                    "解压失败: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+            let exe = find_exe_recursive(&tmp_extract, "ffmpeg.exe")
+                .ok_or_else(|| "解压后未找到 ffmpeg.exe".to_string())?;
+            let target = managed_ffmpeg_bin();
+            if let Some(parent) = target.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            tokio::fs::copy(&exe, &target)
+                .await
+                .map_err(|e| format!("复制 ffmpeg.exe 失败: {e}"))?;
+            Ok(())
+        }
+        .await;
+
+        let _ = tokio::fs::remove_file(&tmp_zip).await;
+        let _ = tokio::fs::remove_dir_all(&tmp_extract).await;
+
+        let mut st = dl_state().lock().await;
+        match result {
+            Ok(()) => {
+                *st = FfmpegDownloadState {
+                    downloading: false,
+                    progress: 100,
+                    status: "FFmpeg 下载并就绪".to_string(),
+                    error: String::new(),
+                };
+            }
+            Err(err) => {
+                *st = FfmpegDownloadState {
+                    downloading: false,
+                    progress: 0,
+                    status: String::new(),
+                    error: err,
+                };
+            }
+        }
+    });
+
+    initial
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadTask {
+    pub id: String,
+    pub series_id: String,
+    pub series_title: String,
+    pub episode_index: u32,
+    pub vid: String,
+    pub status: String,
+    pub progress: u32,
+    pub bytes: u64,
+    pub total_bytes: u64,
+    pub file_path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadRequestItem {
+    pub series_id: String,
+    pub series_title: String,
+    pub episode_index: u32,
+    pub vid: String,
+}
+
+struct QueueState {
+    tasks: Vec<DownloadTask>,
+    active: usize,
+    cancels: HashMap<String, Arc<Notify>>,
+}
+
+fn queue_state() -> &'static Mutex<QueueState> {
+    static Q: OnceLock<Mutex<QueueState>> = OnceLock::new();
+    Q.get_or_init(|| {
+        Mutex::new(QueueState {
+            tasks: Vec::new(),
+            active: 0,
+            cancels: HashMap::new(),
+        })
+    })
+}
+
+pub async fn list_downloads() -> Vec<DownloadTask> {
+    queue_state().lock().await.tasks.clone()
+}
+
+pub async fn cancel_or_remove_download(id: &str) -> bool {
+    let mut q = queue_state().lock().await;
+    if let Some(notify) = q.cancels.remove(id) {
+        notify.notify_waiters();
+    }
+    if let Some(pos) = q.tasks.iter().position(|t| t.id == id) {
+        q.tasks.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+pub async fn enqueue_downloads(items: Vec<DownloadRequestItem>) -> Vec<DownloadTask> {
+    let settings = load_settings();
+    let base_dir = if settings.download_dir.trim().is_empty() {
+        default_download_dir()
+    } else {
+        PathBuf::from(settings.download_dir)
+    };
+    let _ = std::fs::create_dir_all(&base_dir);
+
+    let mut added = Vec::new();
+    {
+        let mut q = queue_state().lock().await;
+        for item in items {
+            let exists = q.tasks.iter().any(|t| {
+                t.series_id == item.series_id
+                    && t.vid == item.vid
+                    && matches!(t.status.as_str(), "queued" | "downloading" | "completed")
+            });
+            if exists {
+                continue;
+            }
+            let series_dir = base_dir.join(safe_name(&item.series_title));
+            let file_name = format!("第{:03}集.mp4", item.episode_index.max(1));
+            let file_path = series_dir.join(file_name).to_string_lossy().to_string();
+            let task = DownloadTask {
+                id: uuid::Uuid::new_v4().to_string(),
+                series_id: item.series_id,
+                series_title: if item.series_title.trim().is_empty() {
+                    "未命名短剧".to_string()
+                } else {
+                    item.series_title
+                },
+                episode_index: item.episode_index.max(1),
+                vid: item.vid,
+                status: "queued".to_string(),
+                progress: 0,
+                bytes: 0,
+                total_bytes: 0,
+                file_path,
+                error: String::new(),
+            };
+            q.tasks.insert(0, task.clone());
+            added.push(task);
+        }
+    }
+    drain_queue().await;
+    added
+}
+
+#[allow(dead_code)]
+fn decrypted_cache_dir() -> PathBuf {
+    let dir = data_dir().join("decrypted-cache");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+async fn resolve_play_raw(
+    series_id: &str,
+    vid: &str,
+) -> Result<super::hongguo::PlayUrlResponse, String> {
+    if vid.starts_with("xifan:") || series_id.starts_with("xifan:") {
+        return super::multi_source::get_xifan_play_url(vid).await;
+    }
+    if vid.starts_with("hema:") || series_id.starts_with("hema:") {
+        return super::multi_source::get_hema_play_url(vid).await;
+    }
+    match super::hongguo::fetch_play_url(series_id, vid).await {
+        Ok(res) => Ok(res),
+        Err(_) => super::app_playback::fetch_app_play_url(vid).await,
+    }
+}
+
+async fn resolve_media_for_processing(
+    series_id: &str,
+    vid: &str,
+) -> Result<(String, String, bool), String> {
+    let raw = resolve_play_raw(series_id, vid).await?;
+    if raw.spade_a.is_some() {
+        let prepared = super::app_playback::prepare_playable_response(raw).await?;
+        if let Some(lp) = prepared.local_path {
+            return Ok((lp, String::new(), true));
+        }
+        return Ok((prepared.url, prepared.referer, false));
+    }
+    Ok((raw.url, raw.referer, false))
+}
+
+fn drain_queue() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        loop {
+            let next_task = {
+                let mut q = queue_state().lock().await;
+                if q.active >= MAX_CONCURRENT_DOWNLOADS {
+                    None
+                } else if let Some(idx) = q.tasks.iter().position(|t| t.status == "queued") {
+                    q.active += 1;
+                    q.tasks[idx].status = "downloading".to_string();
+                    let task = q.tasks[idx].clone();
+                    let cancel = Arc::new(Notify::new());
+                    q.cancels.insert(task.id.clone(), cancel.clone());
+                    Some((task, cancel))
+                } else {
+                    None
+                }
+            };
+            let Some((task, cancel)) = next_task else {
+                break;
+            };
+
+            tokio::spawn(async move {
+                let part_path = format!("{}.part", task.file_path);
+                let result: Result<(), String> = async {
+                    let play_info = resolve_play_raw(&task.series_id, &task.vid).await?;
+                    if let Some(parent) = Path::new(&task.file_path).parent() {
+                        tokio::fs::create_dir_all(parent)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    }
+                    let media_url = play_info.url;
+                    let referer = play_info.referer;
+                    let spade_a = play_info.spade_a;
+
+                    let mut resp = http_client()
+                        .get(&media_url)
+                        .header(
+                            "Referer",
+                            if referer.is_empty() {
+                                "https://novelquickapp.com/"
+                            } else {
+                                &referer
+                            },
+                        )
+                        .send()
+                        .await
+                        .map_err(|e| format!("请求视频失败: {e}"))?;
+                    if !resp.status().is_success() {
+                        return Err(format!("下载失败: HTTP {}", resp.status()));
+                    }
+                    let total = resp.content_length().unwrap_or(0);
+                    {
+                        let mut q = queue_state().lock().await;
+                        if let Some(t) = q.tasks.iter_mut().find(|x| x.id == task.id) {
+                            t.total_bytes = total;
+                        }
+                    }
+
+                    if let Some(spade) = spade_a.filter(|s| !s.trim().is_empty()) {
+                        let key = super::mp4_decrypt::derive_key(&spade)?;
+                        let mut enc_buf: Vec<u8> = Vec::with_capacity(total as usize);
+                        let mut received: u64 = 0;
+                        loop {
+                            tokio::select! {
+                                _ = cancel.notified() => {
+                                    return Err("__CANCELLED__".to_string());
+                                }
+                                chunk_res = resp.chunk() => {
+                                    match chunk_res {
+                                        Ok(Some(chunk)) => {
+                                            received += chunk.len() as u64;
+                                            enc_buf.extend_from_slice(&chunk);
+                                            let mut q = queue_state().lock().await;
+                                            if let Some(t) = q.tasks.iter_mut().find(|x| x.id == task.id) {
+                                                t.bytes = received;
+                                                if total > 0 {
+                                                    t.progress = ((received * 95) / total).min(95) as u32;
+                                                }
+                                            }
+                                        }
+                                        Ok(None) => break,
+                                        Err(e) => return Err(format!("下载流中断: {e}")),
+                                    }
+                                }
+                            }
+                        }
+                        let decrypted = tokio::task::spawn_blocking(move || {
+                            super::mp4_decrypt::decrypt_mp4_buffer(enc_buf, &key)
+                        })
+                        .await
+                        .map_err(|e| format!("解密任务异常: {e}"))??;
+                        tokio::fs::write(&part_path, &decrypted)
+                            .await
+                            .map_err(|e| format!("写入解密文件失败: {e}"))?;
+                    } else {
+                        let mut file = tokio::fs::File::create(&part_path)
+                            .await
+                            .map_err(|e| format!("创建下载文件失败: {e}"))?;
+                        let mut received: u64 = 0;
+                        loop {
+                            tokio::select! {
+                                _ = cancel.notified() => {
+                                    return Err("__CANCELLED__".to_string());
+                                }
+                                chunk_res = resp.chunk() => {
+                                    match chunk_res {
+                                        Ok(Some(chunk)) => {
+                                            received += chunk.len() as u64;
+                                            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+                                            let mut q = queue_state().lock().await;
+                                            if let Some(t) = q.tasks.iter_mut().find(|x| x.id == task.id) {
+                                                t.bytes = received;
+                                                if total > 0 {
+                                                    t.progress = ((received * 99) / total).min(99) as u32;
+                                                }
+                                            }
+                                        }
+                                        Ok(None) => break,
+                                        Err(e) => return Err(format!("下载流中断: {e}")),
+                                    }
+                                }
+                            }
+                        }
+                        file.flush().await.map_err(|e| e.to_string())?;
+                        drop(file);
+                    }
+
+                    tokio::fs::rename(&part_path, &task.file_path)
+                        .await
+                        .map_err(|e| format!("重命名文件失败: {e}"))?;
+                    Ok(())
+                }
+                .await;
+
+                let mut q = queue_state().lock().await;
+                q.cancels.remove(&task.id);
+                q.active = q.active.saturating_sub(1);
+                if let Some(t) = q.tasks.iter_mut().find(|x| x.id == task.id) {
+                    match result {
+                        Ok(()) => {
+                            t.status = "completed".to_string();
+                            t.progress = 100;
+                        }
+                        Err(e) if e == "__CANCELLED__" => {
+                            t.status = "cancelled".to_string();
+                            t.error = "已取消".to_string();
+                            let _ = std::fs::remove_file(&part_path);
+                        }
+                        Err(e) => {
+                            t.status = "failed".to_string();
+                            t.error = e;
+                            let _ = std::fs::remove_file(&part_path);
+                        }
+                    }
+                }
+                drop(q);
+                drain_queue().await;
+            });
+        }
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MergeResponse {
+    pub success: bool,
+    pub output_path: String,
+    pub merged_count: usize,
+}
+
+pub async fn merge_series_downloads(series_id: &str) -> Result<MergeResponse, String> {
+    let status = get_ffmpeg_status().await;
+    if !status.available {
+        return Err("未检测到可用 FFmpeg，请先到「设置」中按需下载或指定本地路径".to_string());
+    }
+    let mut done: Vec<DownloadTask> = {
+        let q = queue_state().lock().await;
+        q.tasks
+            .iter()
+            .filter(|t| {
+                t.series_id == series_id
+                    && t.status == "completed"
+                    && Path::new(&t.file_path).exists()
+            })
+            .cloned()
+            .collect()
+    };
+    done.sort_by_key(|t| t.episode_index);
+    if done.len() < 2 {
+        return Err("至少需要 2 集已下载完成的分集才能合并".to_string());
+    }
+
+    let series_dir = Path::new(&done[0].file_path)
+        .parent()
+        .ok_or_else(|| "无法定位下载目录".to_string())?;
+    let list_file = series_dir.join(".concat-list.txt");
+    let out_file = series_dir.join(format!("{}_全集打包.mp4", safe_name(&done[0].series_title)));
+    let lines: Vec<String> = done
+        .iter()
+        .map(|t| {
+            let escaped = t.file_path.replace('\\', "/").replace('\'', "'\\''");
+            format!("file '{escaped}'")
+        })
+        .collect();
+    tokio::fs::write(&list_file, lines.join("\n"))
+        .await
+        .map_err(|e| format!("写入合并列表失败: {e}"))?;
+
+    let output = hidden_cmd(&status.path)
+        .args([
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            &list_file.to_string_lossy(),
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            &out_file.to_string_lossy(),
+        ])
+        .output()
+        .await;
+    let _ = tokio::fs::remove_file(&list_file).await;
+
+    let output = output.map_err(|e| format!("调用 FFmpeg 失败: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let tail: String = stderr
+            .chars()
+            .rev()
+            .take(240)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        return Err(format!("FFmpeg 合并失败: {tail}"));
+    }
+    Ok(MergeResponse {
+        success: true,
+        output_path: out_file.to_string_lossy().to_string(),
+        merged_count: done.len(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranscodeResponse {
+    pub success: bool,
+    pub cached: bool,
+    pub file_path: String,
+    pub url: String,
+    pub codec: String,
+    pub source: String,
+}
+
+pub async fn transcode_to_h264(series_id: &str, vid: &str) -> Result<TranscodeResponse, String> {
+    let status = get_ffmpeg_status().await;
+    if !status.available {
+        return Err("未检测到可用 FFmpeg，请先到「设置」中按需下载或指定本地路径".to_string());
+    }
+    let cache_dir = transcode_cache_dir();
+    let out_path = cache_dir.join(format!("{}_h264.mp4", safe_name(vid)));
+    let out_str = out_path.to_string_lossy().to_string();
+    if let Ok(meta) = std::fs::metadata(&out_path) {
+        if meta.len() > 10_240 {
+            return Ok(TranscodeResponse {
+                success: true,
+                cached: true,
+                file_path: out_str.clone(),
+                url: local_stream_url(&out_str),
+                codec: "h264".to_string(),
+                source: "cache".to_string(),
+            });
+        }
+    }
+
+    let (media_input, referer, is_local) = resolve_media_for_processing(series_id, vid).await?;
+    let tmp_path = cache_dir.join(format!("{}_h264.part.mp4", safe_name(vid)));
+    let tmp_str = tmp_path.to_string_lossy().to_string();
+    let mut cmd = hidden_cmd(&status.path);
+    cmd.arg("-y");
+    if !is_local {
+        let header_line = format!(
+            "Referer: {}\r\n",
+            if referer.is_empty() {
+                "https://novelquickapp.com/"
+            } else {
+                &referer
+            }
+        );
+        cmd.args(["-headers", &header_line]);
+    }
+    let output = cmd
+        .args([
+            "-i",
+            &media_input,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            &tmp_str,
+        ])
+        .output()
+        .await
+        .map_err(|e| format!("启动转码失败: {e}"))?;
+    if !output.status.success() || !tmp_path.exists() {
+        let _ = std::fs::remove_file(&tmp_path);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let tail: String = stderr
+            .chars()
+            .rev()
+            .take(240)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        return Err(format!("FFmpeg 转码失败: {tail}"));
+    }
+    tokio::fs::rename(&tmp_path, &out_path)
+        .await
+        .map_err(|e| format!("写入转码缓存失败: {e}"))?;
+    Ok(TranscodeResponse {
+        success: true,
+        cached: false,
+        file_path: out_str.clone(),
+        url: local_stream_url(&out_str),
+        codec: "h264".to_string(),
+        source: "transcode".to_string(),
+    })
+}
+
+pub fn local_stream_url(file_path: &str) -> String {
+    let port = ensure_local_stream_server();
+    let encoded: String = url::form_urlencoded::byte_serialize(file_path.as_bytes()).collect();
+    format!("http://127.0.0.1:{port}/local?path={encoded}")
+}
+
+pub fn proxy_stream_url(target_url: &str, referer: &str) -> String {
+    let port = ensure_local_stream_server();
+    let enc_url: String = url::form_urlencoded::byte_serialize(target_url.as_bytes()).collect();
+    let ref_val = if referer.trim().is_empty() {
+        "https://novelquickapp.com/"
+    } else {
+        referer.trim()
+    };
+    let enc_ref: String = url::form_urlencoded::byte_serialize(ref_val.as_bytes()).collect();
+    format!("http://127.0.0.1:{port}/proxy?url={enc_url}&ref={enc_ref}")
+}
+
+pub fn ensure_local_stream_server() -> u16 {
+    static PORT: OnceLock<u16> = OnceLock::new();
+    *PORT.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<u16>();
+        std::thread::spawn(move || {
+            let rt = match tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+            {
+                Ok(r) => r,
+                Err(_) => {
+                    let _ = tx.send(0);
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+                    Ok(l) => l,
+                    Err(_) => {
+                        let _ = tx.send(0);
+                        return;
+                    }
+                };
+                let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+                let _ = tx.send(port);
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        continue;
+                    };
+                    tokio::spawn(async move {
+                        let _ = handle_stream_client(stream).await;
+                    });
+                }
+            });
+        });
+        rx.recv().unwrap_or(0)
+    })
+}
+
+fn is_disallowed_proxy_host(parsed: &url::Url) -> bool {
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return true;
+    }
+    let Some(host) = parsed.host() else {
+        return true;
+    };
+    match host {
+        url::Host::Ipv4(ip) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+        }
+        url::Host::Ipv6(ip) => ip.is_loopback() || ip.is_unspecified(),
+        url::Host::Domain(d) => {
+            let lower = d.to_ascii_lowercase();
+            lower == "localhost" || lower.ends_with(".localhost") || lower.ends_with(".local")
+        }
+    }
+}
+
+fn parse_byte_range(range_header: Option<&str>, total: u64) -> (u64, u64, bool) {
+    let Some(rh) = range_header else {
+        return (0, total - 1, false);
+    };
+    let Some(spec) = rh.strip_prefix("bytes=") else {
+        return (0, total - 1, false);
+    };
+    let first = spec.split(',').next().unwrap_or("").trim();
+    let Some((s_str, e_str)) = first.split_once('-') else {
+        return (0, total - 1, false);
+    };
+    let s_trim = s_str.trim();
+    let e_trim = e_str.trim();
+    if s_trim.is_empty() && e_trim.is_empty() {
+        return (0, total - 1, false);
+    }
+    if s_trim.is_empty() {
+        let suffix = e_trim.parse::<u64>().unwrap_or(0);
+        if suffix == 0 {
+            return (0, total - 1, false);
+        }
+        let s = total.saturating_sub(suffix);
+        return (s, total - 1, true);
+    }
+    let s = s_trim.parse::<u64>().unwrap_or(0).min(total - 1);
+    let e = if e_trim.is_empty() {
+        total - 1
+    } else {
+        e_trim.parse::<u64>().unwrap_or(total - 1).min(total - 1)
+    };
+    (s, e.max(s), true)
+}
+
+async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
+
+    let mut reader = BufReader::new(&mut stream);
+    let mut request_line = String::new();
+    let read_res = tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut request_line)).await;
+    match read_res {
+        Ok(Ok(n)) if n > 0 => {}
+        _ => return Ok(()),
+    }
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let target = parts.next().unwrap_or("").to_string();
+
+    let mut range_header: Option<String> = None;
+    loop {
+        let mut line = String::new();
+        let lr = tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line)).await;
+        match lr {
+            Ok(Ok(n)) if n > 0 && line != "\r\n" && line != "\n" => {
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("range") {
+                        range_header = Some(v.trim().to_string());
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+
+    if method == "OPTIONS" {
+        stream
+            .write_all(b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range\r\nConnection: close\r\n\r\n")
+            .await?;
+        return Ok(());
+    }
+    if method != "GET" && method != "HEAD" {
+        stream
+            .write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n")
+            .await?;
+        return Ok(());
+    }
+
+    let (route_path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+
+    if route_path == "/proxy" {
+        let mut upstream_url = None;
+        let mut referer = String::from("https://novelquickapp.com/");
+        for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+            if k == "url" {
+                upstream_url = Some(v.into_owned());
+            } else if k == "ref" {
+                let r = v.into_owned();
+                if !r.trim().is_empty() {
+                    referer = r;
+                }
+            }
+        }
+        let Some(raw_url) = upstream_url else {
+            stream
+                .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                .await?;
+            return Ok(());
+        };
+        let Ok(parsed) = url::Url::parse(&raw_url) else {
+            stream
+                .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                .await?;
+            return Ok(());
+        };
+        if is_disallowed_proxy_host(&parsed) {
+            stream
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+                .await?;
+            return Ok(());
+        }
+
+        let mut req_builder = if method == "HEAD" {
+            http_client().head(parsed)
+        } else {
+            http_client().get(parsed)
+        };
+        req_builder = req_builder.header("Referer", &referer);
+        if let Some(ref rh) = range_header {
+            req_builder = req_builder.header("Range", rh);
+        }
+        let mut resp = match req_builder.send().await {
+            Ok(r) => r,
+            Err(_) => {
+                stream
+                    .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+                    .await?;
+                return Ok(());
+            }
+        };
+
+        let status = resp.status();
+        let reason = status.canonical_reason().unwrap_or("OK");
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("video/mp4")
+            .to_string();
+        let accept_ranges = resp
+            .headers()
+            .get("accept-ranges")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("bytes")
+            .to_string();
+        let mut hdr = format!(
+            "HTTP/1.1 {} {reason}\r\nContent-Type: {content_type}\r\nAccept-Ranges: {accept_ranges}\r\nAccess-Control-Allow-Origin: *\r\n",
+            status.as_u16()
+        );
+        if let Some(cl) = resp.headers().get("content-length").and_then(|v| v.to_str().ok()) {
+            hdr.push_str(&format!("Content-Length: {cl}\r\n"));
+        }
+        if let Some(cr) = resp.headers().get("content-range").and_then(|v| v.to_str().ok()) {
+            hdr.push_str(&format!("Content-Range: {cr}\r\n"));
+        }
+        hdr.push_str("Connection: close\r\n\r\n");
+        stream.write_all(hdr.as_bytes()).await?;
+        if method == "HEAD" {
+            return Ok(());
+        }
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            if stream.write_all(&chunk).await.is_err() {
+                break;
+            }
+        }
+        return Ok(());
+    }
+
+    // 默认路由：/local?path=<encoded>
+    let mut file_path = None;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        if k == "path" {
+            file_path = Some(v.into_owned());
+            break;
+        }
+    }
+    let Some(raw_path) = file_path else {
+        stream
+            .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+            .await?;
+        return Ok(());
+    };
+    let path = PathBuf::from(&raw_path);
+    let canon = match std::fs::canonicalize(&path) {
+        Ok(p) => p,
+        Err(_) => {
+            stream
+                .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
+                .await?;
+            return Ok(());
+        }
+    };
+    if canon
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| !s.eq_ignore_ascii_case("mp4"))
+        .unwrap_or(true)
+    {
+        stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+            .await?;
+        return Ok(());
+    }
+
+    let mut file = tokio::fs::File::open(&canon).await?;
+    let total = file.metadata().await?.len();
+    if total == 0 {
+        stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
+            .await?;
+        return Ok(());
+    }
+
+    let (start, end, is_partial) = parse_byte_range(range_header.as_deref(), total);
+    let content_len = end - start + 1;
+    let headers = if is_partial {
+        format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {content_len}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+        )
+    } else {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+        )
+    };
+    stream.write_all(headers.as_bytes()).await?;
+    if method == "HEAD" {
+        return Ok(());
+    }
+
+    file.seek(std::io::SeekFrom::Start(start)).await?;
+    let mut remaining = content_len;
+    let mut buf = vec![0u8; 65_536];
+    while remaining > 0 {
+        let to_read = remaining.min(buf.len() as u64) as usize;
+        let n = file.read(&mut buf[..to_read]).await?;
+        if n == 0 {
+            break;
+        }
+        if stream.write_all(&buf[..n]).await.is_err() {
+            break;
+        }
+        remaining -= n as u64;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CacheStats {
+    pub files: usize,
+    pub bytes: u64,
+}
+
+pub fn get_transcode_cache_stats() -> CacheStats {
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    for dir in [transcode_cache_dir(), decrypted_cache_dir()] {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        files += 1;
+                        bytes += meta.len();
+                    }
+                }
+            }
+        }
+    }
+    CacheStats { files, bytes }
+}
+
+pub fn clear_transcode_cache() -> Result<CacheStats, String> {
+    let before = get_transcode_cache_stats();
+    for dir in [transcode_cache_dir(), decrypted_cache_dir()] {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+    }
+    Ok(before)
+}

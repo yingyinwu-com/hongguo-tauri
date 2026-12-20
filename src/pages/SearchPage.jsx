@@ -1,0 +1,339 @@
+import React, { useEffect, useState } from 'react';
+import { Search, Loader2, AlertCircle, CheckCircle2, Flame, TrendingUp, Play } from 'lucide-react';
+import { browseCatalog, searchAllSources, searchDramas, SOURCES } from '../lib/api';
+import { getSearchHistory, pushSearchHistory } from '../lib/storage';
+import DramaCard from '../components/DramaCard.jsx';
+
+const SEARCH_TABS = [{ id: 'all', label: '全源并发' }, ...SOURCES];
+
+const HOT_KEYWORDS = [
+  '闪婚', '修仙', '逆袭', '重生', '战神', '甜宠',
+  '古装', '豪门', '萌宝', '系统', '年代', '悬疑',
+];
+
+export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorite }) {
+  const [sourceTab, setSourceTab] = useState('all');
+  const [keyword, setKeyword] = useState('');
+  const [activeKeyword, setActiveKeyword] = useState('');
+  const [history, setHistory] = useState(() => getSearchHistory());
+  const [results, setResults] = useState([]);
+  const [sourceStatus, setSourceStatus] = useState([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [cursor, setCursor] = useState(null);
+  const [searched, setSearched] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState('');
+
+  // 未搜索时展示的实时热播排行榜
+  const [hotRanks, setHotRanks] = useState([]);
+  const [loadingRanks, setLoadingRanks] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingRanks(true);
+    browseCatalog({ source: 'hongguo', category: 'hot-drama', page: 1 })
+      .then((res) => {
+        if (!cancelled) setHotRanks((res?.results || []).slice(0, 12));
+      })
+      .catch(() => {
+        if (!cancelled) setHotRanks([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingRanks(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const runSearch = async (rawKw, tabOverride) => {
+    const kw = String(rawKw ?? keyword).trim();
+    const tab = tabOverride || sourceTab;
+    if (!kw) return;
+    setKeyword(kw);
+    setActiveKeyword(kw);
+    setLoading(true);
+    setError('');
+    setSearched(true);
+    setHasMore(false);
+    setCursor(null);
+    setSourceStatus([]);
+    setPage(1);
+    setHistory(pushSearchHistory(kw));
+    try {
+      if (tab === 'all') {
+        const res = await searchAllSources(kw);
+        setResults(res.results || []);
+        setSourceStatus(res.sourceStatus || []);
+      } else {
+        const res = await searchDramas(kw, 1, null, tab);
+        setResults((res.results || []).map((x) => ({ ...x, source: x.source || tab })));
+        setHasMore(Boolean(res.has_more));
+        setCursor(res.cursor || null);
+      }
+    } catch (err) {
+      setError(String(err?.message || err));
+      setResults([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadMore = async () => {
+    if (!hasMore || loadingMore || !activeKeyword || sourceTab === 'all') return;
+    const nextPage = page + 1;
+    setLoadingMore(true);
+    setError('');
+    try {
+      const res = await searchDramas(activeKeyword, nextPage, cursor, sourceTab);
+      const seen = new Set(results.map((x) => x.series_id));
+      const merged = [...results];
+      for (const item of res.results || []) {
+        if (!seen.has(item.series_id)) {
+          seen.add(item.series_id);
+          merged.push({ ...item, source: item.source || sourceTab });
+        }
+      }
+      setResults(merged);
+      setPage(nextPage);
+      setHasMore(Boolean(res.has_more));
+      setCursor(res.cursor || null);
+    } catch (err) {
+      setError(String(err?.message || err));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const handleTabChange = (tabId) => {
+    setSourceTab(tabId);
+    if (activeKeyword) {
+      runSearch(activeKeyword, tabId);
+    }
+  };
+
+  const onSubmit = (e) => {
+    e.preventDefault();
+    runSearch(keyword);
+  };
+
+  return (
+    <div className="mx-auto flex max-w-7xl flex-col gap-6 p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold tracking-tight">搜索短剧</h2>
+          <p className="text-xs text-muted-foreground">支持红果、西饭、河马多源并发检索，单源异常不影响其他结果</p>
+        </div>
+        <div className="mygo-segmented">
+          {SEARCH_TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => handleTabChange(t.id)}
+              data-active={sourceTab === t.id}
+              className="mygo-segmented-btn"
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <form onSubmit={onSubmit} className="flex max-w-2xl gap-2.5">
+        <div className="relative flex-1">
+          <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="text"
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            placeholder="输入短剧名称关键词，如：闪婚、修仙..."
+            className="w-full rounded-xl border border-border/80 bg-card/75 py-2.5 pl-10 pr-4 text-sm outline-none ring-primary/35 backdrop-blur-md transition-all focus:border-primary/50 focus:ring-2"
+          />
+        </div>
+        <button
+          type="submit"
+          disabled={loading || !keyword.trim()}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-primary px-6 py-2.5 text-sm font-semibold text-primary-foreground shadow-sm shadow-primary/25 transition-all hover:opacity-95 active:scale-[0.98] disabled:opacity-50"
+        >
+          {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : '搜索'}
+        </button>
+      </form>
+
+      {/* 热门搜索词与最近搜索 */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 inline-flex items-center gap-1 text-xs font-medium text-foreground">
+            <TrendingUp className="h-3.5 w-3.5 text-primary" />
+            热门搜索：
+          </span>
+          {HOT_KEYWORDS.map((item) => (
+            <button
+              key={item}
+              type="button"
+              onClick={() => runSearch(item)}
+              className="rounded-full border border-border/70 bg-card/80 px-3 py-1 text-xs text-foreground/90 transition-all hover:border-primary/50 hover:bg-primary/10 hover:text-primary"
+            >
+              {item}
+            </button>
+          ))}
+        </div>
+
+        {history.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-xs text-muted-foreground">最近搜索：</span>
+            {history.map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => runSearch(item)}
+                className="rounded-full bg-secondary/70 px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              >
+                {item}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {sourceStatus.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {sourceStatus.map((s) => (
+            <span
+              key={s.source}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] ${
+                s.ok
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
+                  : 'border-amber-500/30 bg-amber-500/10 text-amber-500'
+              }`}
+              title={s.error || ''}
+            >
+              {s.ok ? <CheckCircle2 className="h-3 w-3" /> : <AlertCircle className="h-3 w-3" />}
+              {s.label}：{s.ok ? `${s.count} 条` : '暂不可用'}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {error && (
+        <div className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="flex min-h-[240px] items-center justify-center text-sm text-muted-foreground">
+          <Loader2 className="mr-2 h-5 w-5 animate-spin text-primary" />
+          {sourceTab === 'all' ? '正在并发检索多个来源...' : '正在搜索...'}
+        </div>
+      ) : results.length > 0 ? (
+        <>
+          <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+            {results.map((item) => (
+              <DramaCard
+                key={item.series_id}
+                drama={item}
+                onSelect={onSelectDrama}
+                isFavorited={favoriteIds.has(item.series_id)}
+                onToggleFavorite={onToggleFavorite}
+              />
+            ))}
+          </div>
+          {hasMore && sourceTab !== 'all' && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                onClick={loadMore}
+                disabled={loadingMore}
+                className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-5 py-2 text-xs font-medium transition-colors hover:bg-secondary disabled:opacity-50"
+              >
+                {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {loadingMore ? '正在加载...' : '加载更多结果'}
+              </button>
+            </div>
+          )}
+        </>
+      ) : searched && !error ? (
+        <div className="flex min-h-[220px] items-center justify-center rounded-2xl border border-dashed text-sm text-muted-foreground">
+          没有找到相关短剧，换个关键词或来源试试
+        </div>
+      ) : (
+        /* 未搜索时展示实时热播排行榜 */
+        <section className="rounded-2xl border border-border/70 bg-card/65 p-5 backdrop-blur-md">
+          <div className="mb-4 flex items-center justify-between">
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              <Flame className="h-4 w-4 text-primary" />
+              全网热播排行
+            </h3>
+            <span className="text-[11px] text-muted-foreground">点击剧集直接播放</span>
+          </div>
+
+          {loadingRanks ? (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div key={i} className="h-16 animate-pulse rounded-xl bg-muted/70" />
+              ))}
+            </div>
+          ) : hotRanks.length > 0 ? (
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
+              {hotRanks.map((item, idx) => {
+                const rank = item.rank || idx + 1;
+                const isTop3 = rank <= 3;
+                return (
+                  <button
+                    key={item.series_id}
+                    type="button"
+                    onClick={() => onSelectDrama({ ...item, source: item.source || 'hongguo' })}
+                    className="group flex items-center gap-3 rounded-xl border border-transparent bg-background/50 p-2 text-left transition-all hover:border-primary/40 hover:bg-background"
+                  >
+                    <span
+                      className={`w-6 shrink-0 text-center text-sm font-bold tabular-nums ${
+                        isTop3 ? 'text-primary' : 'text-muted-foreground'
+                      }`}
+                    >
+                      {rank}
+                    </span>
+                    <div className="h-14 w-10 shrink-0 overflow-hidden rounded-lg bg-muted">
+                      {item.cover && (
+                        <img
+                          src={item.cover}
+                          alt={item.series_title}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13px] font-medium text-foreground group-hover:text-primary">
+                        {item.series_title}
+                      </p>
+                      <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
+                        {item.heat && (
+                          <span className="inline-flex items-center gap-0.5 text-amber-500 tabular-nums">
+                            <Flame className="h-3 w-3" />
+                            {item.heat}
+                          </span>
+                        )}
+                        {(item.episode_label || item.episode_count > 0) && (
+                          <span className="tabular-nums">
+                            {item.episode_label || `共 ${item.episode_count} 集`}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <Play className="mr-1 h-4 w-4 shrink-0 text-primary opacity-0 transition-opacity group-hover:opacity-100" />
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="py-6 text-center text-xs text-muted-foreground">热播排行暂不可用</p>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
