@@ -1,6 +1,6 @@
 [package]
 name = "hongguo-tauri"
-version = "0.2.0"
+version = "0.2.1"
 description = "红果短剧极速桌面版 (Tauri 2)"
 edition = "2021"
 
@@ -32,6 +32,6 @@ uuid = { version = "1", features = ["v4"] }
 [profile.release]
 codegen-units = 1
 lto = true
-opt-level = "s"
+opt-level = "z"
 panic = "abort"
 strip = true

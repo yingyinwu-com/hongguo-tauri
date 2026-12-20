@@ -119,6 +119,31 @@ async fn downloads_remove(id: String) -> bool {
 }
 
 #[tauri::command]
+async fn downloads_pause(ids: Vec<String>) -> Vec<DownloadTask> {
+    ffmpeg::pause_downloads(ids).await
+}
+
+#[tauri::command]
+async fn downloads_resume(ids: Vec<String>) -> Vec<DownloadTask> {
+    ffmpeg::resume_downloads(ids).await
+}
+
+#[tauri::command]
+async fn downloads_remove_batch(ids: Vec<String>, delete_files: bool) -> usize {
+    ffmpeg::remove_downloads(ids, delete_files).await
+}
+
+#[tauri::command]
+fn open_download_folder(path: Option<String>) -> Result<(), String> {
+    ffmpeg::open_download_folder(path)
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    ffmpeg::open_external_url(url)
+}
+
+#[tauri::command]
 async fn downloads_merge(series_id: String) -> Result<MergeResponse, String> {
     ffmpeg::merge_series_downloads(&series_id).await
 }
@@ -194,6 +219,11 @@ fn account_status() -> account::AccountStatus {
 }
 
 #[tauri::command]
+async fn account_refresh_profile() -> account::AccountStatus {
+    account::account_refresh_profile().await
+}
+
+#[tauri::command]
 async fn account_logout() -> account::AccountStatus {
     account::account_logout().await
 }
@@ -254,6 +284,11 @@ pub fn run() {
             downloads_list,
             downloads_add,
             downloads_remove,
+            downloads_pause,
+            downloads_resume,
+            downloads_remove_batch,
+            open_download_folder,
+            open_external_url,
             downloads_merge,
             transcode_h264,
             get_comments,
@@ -269,6 +304,7 @@ pub fn run() {
             get_hot_update_state,
             apply_hot_update,
             account_status,
+            account_refresh_profile,
             account_logout,
             account_qr_start,
             account_qr_poll,

@@ -50,6 +50,8 @@ fn session_file() -> PathBuf {
 pub struct AccountProfile {
     pub id: String,
     pub nickname: String,
+    #[serde(default)]
+    pub avatar_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -486,6 +488,21 @@ async fn follow_web_redirect(initial: &str, jar: &mut CookieJar) -> Result<(), S
     Err("登录确认跳转次数过多".to_string())
 }
 
+fn extract_avatar(data: &Value) -> String {
+    let raw = pick_str(data, &["avatar_url", "avatar", "head_img", "avatar_large", "medium_avatar"]);
+    if !raw.is_empty() {
+        return clean_cover(&raw);
+    }
+    if let Some(u) = data
+        .pointer("/avatar_thumb/url_list/0")
+        .or_else(|| data.pointer("/avatar_medium/url_list/0"))
+        .and_then(|v| v.as_str())
+    {
+        return clean_cover(u);
+    }
+    String::new()
+}
+
 fn parse_profile(payload: &Value) -> Result<AccountProfile, String> {
     let data = payload
         .get("data")
@@ -495,11 +512,76 @@ fn parse_profile(payload: &Value) -> Result<AccountProfile, String> {
     if !is_numeric_id(&id) {
         return Err("登录态未通过红果账号验证，请重新登录".to_string());
     }
-    let nick = pick_str(data, &["screen_name", "name", "username"]);
+    let nick = pick_str(data, &["screen_name", "name", "nickname", "username"]);
+    let avatar_url = extract_avatar(data);
     Ok(AccountProfile {
         id,
         nickname: if nick.is_empty() { "红果用户".to_string() } else { clean_text(&nick) },
+        avatar_url,
     })
+}
+
+pub async fn account_refresh_profile() -> AccountStatus {
+    let Some(mut creds) = load_creds() else {
+        return AccountStatus {
+            signed_in: false,
+            account: None,
+            auth_source: String::new(),
+        };
+    };
+    let mut jar = CookieJar::from_header(&creds.cookie);
+    if let Ok(payload) = web_get_json("/passport/account/info/v2/", &[], &mut jar).await {
+        if let Ok(profile) = parse_profile(&payload) {
+            creds.profile = Some(profile.clone());
+            let _ = save_creds(&creds);
+            return AccountStatus {
+                signed_in: true,
+                account: Some(profile),
+                auth_source: creds.auth_source,
+            };
+        }
+    }
+    // App 短信会话兜底核验
+    if !creds.token.is_empty() || creds.auth_source == "sms" {
+        if let Ok(identity) = get_device_identity().await {
+            let csrf = jar.ensure_csrf();
+            if let Ok(signed) = signed_passport_request(
+                PASSPORT_HOSTS[0],
+                "/passport/account/info/v2/",
+                None,
+                None,
+                &identity,
+                &csrf,
+                &creds.token,
+                &creds.cookie,
+            ) {
+                let mut req = account_client().get(&signed.url);
+                for (k, v) in signed.headers {
+                    req = req.header(k, v);
+                }
+                if let Ok(resp) = req.send().await {
+                    if let Ok(text) = resp.text().await {
+                        if let Ok(val) = serde_json::from_str::<Value>(&preserve_large_ids(&text)) {
+                            if let Ok(profile) = parse_profile(&val) {
+                                creds.profile = Some(profile.clone());
+                                let _ = save_creds(&creds);
+                                return AccountStatus {
+                                    signed_in: true,
+                                    account: Some(profile),
+                                    auth_source: creds.auth_source,
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    AccountStatus {
+        signed_in: creds.profile.is_some(),
+        account: creds.profile,
+        auth_source: creds.auth_source,
+    }
 }
 
 pub async fn account_qr_start() -> Result<QrStartResult, String> {
@@ -909,10 +991,12 @@ async fn finish_sms_login(
     if !is_numeric_id(&uid) || (!session.jar.has_session() && session.token.is_empty()) {
         return Err("红果尚未返回完整登录会话，请重试".to_string());
     }
-    let nick = pick_str(&data, &["screen_name", "name", "username"]);
+    let nick = pick_str(&data, &["screen_name", "name", "nickname", "username"]);
+    let avatar_url = extract_avatar(&data);
     let profile = AccountProfile {
         id: uid,
         nickname: if nick.is_empty() { "红果用户".to_string() } else { clean_text(&nick) },
+        avatar_url,
     };
     let cookie = session.jar.header();
     let creds = StoredCredentials {

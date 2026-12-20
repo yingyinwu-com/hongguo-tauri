@@ -16,10 +16,12 @@ import {
   Activity,
   UserCircle2,
   ArrowUpCircle,
+  RefreshCw,
 } from 'lucide-react';
-import { checkForUpdates, getAccountStatus } from './lib/api';
+import { checkForUpdates, getAccountStatus, refreshAccountProfile } from './lib/api';
 import { getFavorites, getPrefs, markFavoriteSeen, savePrefs, toggleFavorite } from './lib/storage';
 import AccountModal from './components/AccountModal.jsx';
+import ContextMenu from './components/ContextMenu.jsx';
 
 // 按路由懒加载，确保首屏冷启动极快
 const BrowsePage = lazy(() => import('./pages/BrowsePage.jsx'));
@@ -101,6 +103,7 @@ export default function App() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [syncVersion, setSyncVersion] = useState(0);
   const [updateInfo, setUpdateInfo] = useState(null);
+  const [globalMenu, setGlobalMenu] = useState(null);
 
   useEffect(() => {
     applyThemeClass(prefs.theme);
@@ -113,7 +116,17 @@ export default function App() {
 
   useEffect(() => {
     getAccountStatus()
-      .then((st) => setAccountStatus(st || { signed_in: false, account: null, auth_source: '' }))
+      .then((st) => {
+        const cur = st || { signed_in: false, account: null, auth_source: '' };
+        setAccountStatus(cur);
+        if (cur.signed_in && (!cur.account?.avatar_url || cur.account?.nickname === '红果用户')) {
+          refreshAccountProfile()
+            .then((refreshed) => {
+              if (refreshed?.signed_in) setAccountStatus(refreshed);
+            })
+            .catch(() => {});
+        }
+      })
       .catch(() => {});
     const timer = setTimeout(() => {
       checkForUpdates()
@@ -123,6 +136,18 @@ export default function App() {
         .catch(() => {});
     }, 1800);
     return () => clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    const handleGlobalContext = (e) => {
+      const tag = String(e.target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || e.target?.isContentEditable) return;
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      setGlobalMenu({ x: e.clientX, y: e.clientY });
+    };
+    window.addEventListener('contextmenu', handleGlobalContext);
+    return () => window.removeEventListener('contextmenu', handleGlobalContext);
   }, []);
 
   const handleUpdatePrefs = useCallback((patch) => {
@@ -226,7 +251,16 @@ export default function App() {
             onClick={() => setAccountOpen(true)}
             className="flex w-full items-center gap-2 rounded-xl border border-border/70 bg-background/50 px-2.5 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-secondary"
           >
-            <UserCircle2 className={`h-4 w-4 shrink-0 ${accountStatus?.signed_in ? 'text-emerald-500' : 'text-muted-foreground'}`} />
+            {accountStatus?.signed_in && accountStatus.account?.avatar_url ? (
+              <img
+                src={accountStatus.account.avatar_url}
+                alt={accountStatus.account.nickname}
+                referrerPolicy="no-referrer"
+                className="h-6 w-6 shrink-0 rounded-full object-cover ring-1 ring-border"
+              />
+            ) : (
+              <UserCircle2 className={`h-4 w-4 shrink-0 ${accountStatus?.signed_in ? 'text-emerald-500' : 'text-muted-foreground'}`} />
+            )}
             <div className="min-w-0 flex-1">
               <div className="truncate">
                 {accountStatus?.signed_in && accountStatus.account ? accountStatus.account.nickname : '登录红果账号'}
@@ -295,6 +329,8 @@ export default function App() {
                 onSelectDrama={setSelectedDrama}
                 favoriteIds={favoriteIds}
                 onToggleFavorite={handleToggleFavorite}
+                accountStatus={accountStatus}
+                onOpenAccount={() => setAccountOpen(true)}
               />
             )}
             {activeTab === 'search' && (
@@ -349,6 +385,53 @@ export default function App() {
         onStatusChange={setAccountStatus}
         onDataSynced={handleDataSynced}
       />
+
+      {globalMenu && (
+        <ContextMenu
+          x={globalMenu.x}
+          y={globalMenu.y}
+          onClose={() => setGlobalMenu(null)}
+          items={[
+            {
+              label: '发现热播',
+              icon: Flame,
+              onClick: () => setActiveTab('browse'),
+            },
+            {
+              label: '搜索短剧',
+              icon: Search,
+              onClick: () => setActiveTab('search'),
+            },
+            {
+              label: '下载管理',
+              icon: Download,
+              onClick: () => setActiveTab('downloads'),
+            },
+            { type: 'divider' },
+            {
+              label: `切换外观（当前：${themeInfo.label}）`,
+              icon: ThemeIcon,
+              onClick: cycleTheme,
+            },
+            {
+              label: '播放诊断',
+              icon: Activity,
+              onClick: () => setActiveTab('diagnostics'),
+            },
+            {
+              label: '偏好设置',
+              icon: Settings,
+              onClick: () => setActiveTab('settings'),
+            },
+            { type: 'divider' },
+            {
+              label: '刷新当前界面',
+              icon: RefreshCw,
+              onClick: () => window.location.reload(),
+            },
+          ]}
+        />
+      )}
     </div>
   );
 }

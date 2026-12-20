@@ -6,14 +6,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 fn diag_client() -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-            .timeout(Duration::from_secs(6))
-            .build()
-            .expect("failed to build diagnostics http client")
-    })
+    crate::app_search::app_http_client()
 }
 
 fn direct_loopback_client() -> &'static Client {
@@ -57,17 +50,26 @@ async fn probe_url(id: &str, label: &str, url: &str, use_no_proxy: bool) -> Diag
     } else {
         diag_client()
     };
-    let resp = client.get(url).send().await;
+    let resp = client
+        .get(url)
+        .timeout(Duration::from_secs(if use_no_proxy { 3 } else { 6 }))
+        .send()
+        .await;
     let latency_ms = start.elapsed().as_millis() as u64;
     match resp {
         Ok(r) => {
             let code = r.status().as_u16();
-            if code < 400 || code == 405 {
+            let is_api_root_404 = code == 404 && matches!(id, "hg_app" | "xifan");
+            if code < 400 || code == 405 || is_api_root_404 {
                 DiagnosticItem {
                     id: id.to_string(),
                     label: label.to_string(),
                     status: "ok".to_string(),
-                    detail: format!("连接正常（{code}）"),
+                    detail: if is_api_root_404 {
+                        "连接正常（接口可达）".to_string()
+                    } else {
+                        format!("连接正常（{code}）")
+                    },
                     latency_ms,
                 }
             } else {
@@ -124,7 +126,7 @@ pub async fn run_playback_diagnostics() -> DiagnosticsReport {
         probe_url("loopback", "本地流媒体服务", &loopback_url, true),
         probe_url("hg_web", "红果官网片源", "https://hongguoduanju.com/", false),
         probe_url("hg_app", "红果全集服务", "https://api5-normal-sinfonlineb.fqnovel.com/", false),
-        probe_url("xifan", "西饭短剧片源", "https://xifan.tv/", false),
+        probe_url("xifan", "西饭短剧片源", "https://xifan-api-cn.youlishipin.com/", false),
         probe_url("hema", "河马短剧片源", "https://www.kuaikaw.cn/", false),
         probe_url(
             "updater",

@@ -26,11 +26,13 @@ import {
   getCacheStats,
   getFfmpegStatus,
   getHotUpdateState,
+  openExternalUrl,
   saveAppSettings,
   setCustomFfmpegPath,
   startHotUpdate,
 } from '../lib/api';
 import { clearSearchHistory, clearWatchHistory, getPrefs, savePrefs } from '../lib/storage';
+import Select from '../components/Select.jsx';
 
 const SOURCE_LABEL = {
   custom: '已指定本地路径',
@@ -266,7 +268,7 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
               版本与热更新
             </h3>
             <p className="mt-1 text-xs text-muted-foreground">
-              当前版本：v{updateInfo?.current_version || '0.2.0'}
+              当前版本：v{updateInfo?.current_version || '0.2.1'}
               {updateInfo?.hit_source ? ` · 检测节点：${updateInfo.hit_source}（${updateInfo.latency_ms}ms）` : ''}
             </p>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
@@ -330,14 +332,13 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
             <div className="font-medium text-primary">新版本 v{updateInfo.latest_version} 更新说明</div>
             <p className="mt-1 whitespace-pre-wrap leading-relaxed text-muted-foreground">{updateInfo.release_notes}</p>
             {!updateInfo.can_hot_update && updateInfo.release_url && (
-              <a
-                href={updateInfo.release_url}
-                target="_blank"
-                rel="noreferrer"
+              <button
+                type="button"
+                onClick={() => openExternalUrl(updateInfo.release_url).catch(() => {})}
                 className="mt-2 inline-block text-primary underline underline-offset-2"
               >
                 打开发布页面手动下载
-              </a>
+              </button>
             )}
           </div>
         )}
@@ -437,17 +438,12 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
             <label className="text-xs font-medium">默认下载清晰度</label>
-            <select
+            <Select
               value={downloadQuality}
-              onChange={(e) => setDownloadQuality(e.target.value)}
-              className="h-9 w-full rounded-md border bg-background px-3 text-xs outline-none focus:ring-2 focus:ring-primary/40"
-            >
-              {QUALITY_OPTIONS.map((q) => (
-                <option key={q.value} value={q.value}>
-                  {q.label}
-                </option>
-              ))}
-            </select>
+              onChange={(v) => setDownloadQuality(v)}
+              className="h-9 w-full px-3 bg-background"
+              options={QUALITY_OPTIONS}
+            />
           </div>
           <label className="flex cursor-pointer items-start gap-2.5 rounded-md border p-3 hover:bg-accent/30">
             <input

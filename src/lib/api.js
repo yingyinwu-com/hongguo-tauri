@@ -167,6 +167,32 @@ export function removeDownload(id) {
   return devPost('downloads/remove', { id });
 }
 
+export function pauseDownloads(ids) {
+  if (isTauri()) return tauriInvoke('downloads_pause', { ids });
+  return Promise.resolve([]);
+}
+
+export function resumeDownloads(ids) {
+  if (isTauri()) return tauriInvoke('downloads_resume', { ids });
+  return Promise.resolve([]);
+}
+
+export function removeDownloadsBatch(ids, deleteFiles = false) {
+  if (isTauri()) return tauriInvoke('downloads_remove_batch', { ids, deleteFiles });
+  return Promise.resolve(0);
+}
+
+export function openDownloadFolder(path = '') {
+  if (isTauri()) return tauriInvoke('open_download_folder', { path: path || null });
+  return Promise.reject(new Error('打开本地文件夹仅在桌面客户端可用'));
+}
+
+export function openExternalUrl(url) {
+  if (isTauri()) return tauriInvoke('open_external_url', { url });
+  window.open(url, '_blank', 'noopener,noreferrer');
+  return Promise.resolve();
+}
+
 export function mergeSeries(seriesId) {
   if (isTauri()) return tauriInvoke('downloads_merge', { seriesId });
   return devPost('downloads/merge', { series_id: seriesId });
@@ -237,8 +263,8 @@ export function runPlaybackDiagnostics() {
 export function checkForUpdates() {
   if (isTauri()) return tauriInvoke('check_for_updates');
   return Promise.resolve({
-    current_version: '0.2.0',
-    latest_version: '0.2.0',
+    current_version: '0.2.1',
+    latest_version: '0.2.1',
     has_update: false,
     release_notes: '',
     published_at: '',
@@ -269,6 +295,11 @@ export function applyHotUpdate() {
 
 export function getAccountStatus() {
   if (isTauri()) return tauriInvoke('account_status');
+  return Promise.resolve({ signed_in: false, account: null, auth_source: '' });
+}
+
+export function refreshAccountProfile() {
+  if (isTauri()) return tauriInvoke('account_refresh_profile');
   return Promise.resolve({ signed_in: false, account: null, auth_source: '' });
 }
 

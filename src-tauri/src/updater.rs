@@ -46,25 +46,11 @@ const UPDATE_SOURCES: [(&str, &str, bool); 5] = [
 ];
 
 fn update_client() -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        Client::builder()
-            .user_agent("Hongguo-Desktop-Updater/0.2")
-            .timeout(Duration::from_secs(6))
-            .build()
-            .expect("failed to build updater http client")
-    })
+    crate::app_search::app_http_client()
 }
 
 fn download_client() -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        Client::builder()
-            .user_agent("Hongguo-Desktop-Updater/0.2")
-            .timeout(Duration::from_secs(180))
-            .build()
-            .expect("failed to build updater download client")
-    })
+    crate::ffmpeg::media_download_client()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,6 +219,8 @@ async fn probe_single_source(
     let start = Instant::now();
     let res = update_client()
         .get(url)
+        .timeout(Duration::from_secs(6))
+        .header("User-Agent", "Hongguo-Desktop-Updater/0.2")
         .header("Accept", if is_github_api { "application/vnd.github+json" } else { "application/json" })
         .send()
         .await;
@@ -450,7 +438,13 @@ pub async fn start_hot_update() -> Result<HotUpdateState, String> {
             }
             let _ = std::fs::remove_file(&part_path);
 
-            let resp = match download_client().get(&raw_url).send().await {
+            let resp = match download_client()
+                .get(&raw_url)
+                .timeout(Duration::from_secs(180))
+                .header("User-Agent", "Hongguo-Desktop-Updater/0.2")
+                .send()
+                .await
+            {
                 Ok(r) if r.status().is_success() => r,
                 Ok(r) => {
                     last_err = format!("{mirror_label} 返回 HTTP {}", r.status());

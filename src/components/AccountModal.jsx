@@ -22,6 +22,7 @@ import {
   verifySmsMfa,
 } from '../lib/api';
 import { mergeCloudFavorites, mergeCloudHistory } from '../lib/storage';
+import Select from './Select.jsx';
 
 const REGION_OPTIONS = [
   { code: '86', label: '+86 中国大陆' },
@@ -254,9 +255,18 @@ export default function AccountModal({ open, status, onClose, onStatusChange, on
           {status?.signed_in && status.account ? (
             <div className="space-y-4">
               <div className="flex items-center gap-3 rounded-xl border border-border/70 bg-background/60 p-4">
-                <div className="flex h-11 w-11 items-center justify-center rounded-full bg-primary/15 text-base font-semibold text-primary">
-                  {String(status.account.nickname || '红').slice(0, 1)}
-                </div>
+                {status.account.avatar_url ? (
+                  <img
+                    src={status.account.avatar_url}
+                    alt={status.account.nickname}
+                    referrerPolicy="no-referrer"
+                    className="h-11 w-11 shrink-0 rounded-full object-cover ring-1 ring-border"
+                  />
+                ) : (
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-primary/15 text-base font-semibold text-primary">
+                    {String(status.account.nickname || '红').slice(0, 1)}
+                  </div>
+                )}
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-semibold">{status.account.nickname}</div>
                   <div className="mt-0.5 text-[11px] text-muted-foreground">
@@ -386,17 +396,12 @@ export default function AccountModal({ open, status, onClose, onStatusChange, on
               ) : (
                 <form onSubmit={handleSmsSubmit} className="space-y-3">
                   <div className="flex gap-2">
-                    <select
+                    <Select
                       value={regionCode}
-                      onChange={(e) => setRegionCode(e.target.value)}
-                      className="h-9 rounded-lg border bg-background px-2 text-xs outline-none focus:ring-2 focus:ring-primary/40"
-                    >
-                      {REGION_OPTIONS.map((r) => (
-                        <option key={r.code} value={r.code}>
-                          {r.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(v) => setRegionCode(v)}
+                      className="h-9 px-2.5 bg-background min-w-[126px]"
+                      options={REGION_OPTIONS.map((r) => ({ value: r.code, label: r.label }))}
+                    />
                     <input
                       type="tel"
                       value={phone}

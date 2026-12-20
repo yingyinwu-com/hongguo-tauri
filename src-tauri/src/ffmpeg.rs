@@ -86,7 +86,7 @@ fn safe_name(raw: &str) -> String {
     }
 }
 
-fn media_download_client() -> &'static Client {
+pub(crate) fn media_download_client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         Client::builder()
@@ -451,15 +451,52 @@ struct QueueState {
     tasks: Vec<DownloadTask>,
     active: usize,
     cancels: HashMap<String, Arc<Notify>>,
+    paused_ids: std::collections::HashSet<String>,
+}
+
+fn downloads_file() -> PathBuf {
+    data_dir().join("downloads.json")
+}
+
+fn load_persisted_downloads() -> Vec<DownloadTask> {
+    let path = downloads_file();
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(mut tasks) = serde_json::from_str::<Vec<DownloadTask>>(&content) else {
+        return Vec::new();
+    };
+    for t in tasks.iter_mut() {
+        if matches!(t.status.as_str(), "downloading" | "queued") {
+            t.status = "paused".to_string();
+            t.error = String::new();
+        }
+    }
+    tasks.truncate(300);
+    tasks
+}
+
+fn save_persisted_downloads(tasks: &[DownloadTask]) {
+    let path = downloads_file();
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(json) = serde_json::to_string_pretty(tasks) {
+        if std::fs::write(&tmp, json).is_ok() {
+            if path.exists() {
+                let _ = std::fs::remove_file(&path);
+            }
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
 }
 
 fn queue_state() -> &'static Mutex<QueueState> {
     static Q: OnceLock<Mutex<QueueState>> = OnceLock::new();
     Q.get_or_init(|| {
         Mutex::new(QueueState {
-            tasks: Vec::new(),
+            tasks: load_persisted_downloads(),
             active: 0,
             cancels: HashMap::new(),
+            paused_ids: std::collections::HashSet::new(),
         })
     })
 }
@@ -470,14 +507,217 @@ pub async fn list_downloads() -> Vec<DownloadTask> {
 
 pub async fn cancel_or_remove_download(id: &str) -> bool {
     let mut q = queue_state().lock().await;
+    q.paused_ids.remove(id);
     if let Some(notify) = q.cancels.remove(id) {
         notify.notify_waiters();
     }
     if let Some(pos) = q.tasks.iter().position(|t| t.id == id) {
         q.tasks.remove(pos);
+        save_persisted_downloads(&q.tasks);
         true
     } else {
         false
+    }
+}
+
+pub async fn pause_downloads(ids: Vec<String>) -> Vec<DownloadTask> {
+    let mut q = queue_state().lock().await;
+    let id_set: std::collections::HashSet<String> = ids.into_iter().collect();
+    let mut to_cancel = Vec::new();
+    for task in q.tasks.iter_mut() {
+        if !id_set.contains(&task.id) {
+            continue;
+        }
+        if task.status == "queued" {
+            task.status = "paused".to_string();
+            task.error = String::new();
+        } else if task.status == "downloading" {
+            task.status = "paused".to_string();
+            task.error = String::new();
+            to_cancel.push(task.id.clone());
+        }
+    }
+    for id in to_cancel {
+        q.paused_ids.insert(id.clone());
+        if let Some(notify) = q.cancels.remove(&id) {
+            notify.notify_waiters();
+        }
+    }
+    save_persisted_downloads(&q.tasks);
+    q.tasks.clone()
+}
+
+pub async fn resume_downloads(ids: Vec<String>) -> Vec<DownloadTask> {
+    let snapshot = {
+        let mut q = queue_state().lock().await;
+        let id_set: std::collections::HashSet<String> = ids.into_iter().collect();
+        let mut resumed = Vec::new();
+        for task in q.tasks.iter_mut() {
+            if !id_set.contains(&task.id) {
+                continue;
+            }
+            if matches!(task.status.as_str(), "paused" | "failed" | "cancelled") {
+                resumed.push(task.id.clone());
+                task.status = "queued".to_string();
+                task.error = String::new();
+            }
+        }
+        for id in resumed {
+            q.paused_ids.remove(&id);
+        }
+        save_persisted_downloads(&q.tasks);
+        q.tasks.clone()
+    };
+    drain_queue().await;
+    snapshot
+}
+
+pub async fn remove_downloads(ids: Vec<String>, delete_files: bool) -> usize {
+    let id_set: std::collections::HashSet<String> = ids.into_iter().collect();
+    let mut files_to_delete = Vec::new();
+    let removed = {
+        let mut q = queue_state().lock().await;
+        for id in &id_set {
+            q.paused_ids.remove(id);
+            if let Some(notify) = q.cancels.remove(id) {
+                notify.notify_waiters();
+            }
+        }
+        let before = q.tasks.len();
+        q.tasks.retain(|t| {
+            if id_set.contains(&t.id) {
+                if delete_files {
+                    files_to_delete.push(t.file_path.clone());
+                }
+                false
+            } else {
+                true
+            }
+        });
+        save_persisted_downloads(&q.tasks);
+        before - q.tasks.len()
+    };
+    if delete_files {
+        for fp in files_to_delete {
+            let p = Path::new(&fp);
+            if p.exists() {
+                let _ = std::fs::remove_file(p);
+            }
+            let part = PathBuf::from(format!("{fp}.part"));
+            if part.exists() {
+                let _ = std::fs::remove_file(part);
+            }
+            if let Some(parent) = p.parent() {
+                if parent
+                    .read_dir()
+                    .map(|mut d| d.next().is_none())
+                    .unwrap_or(false)
+                {
+                    let _ = std::fs::remove_dir(parent);
+                }
+            }
+        }
+    }
+    removed
+}
+
+pub fn open_external_url(raw_url: String) -> Result<(), String> {
+    let trimmed = raw_url.trim();
+    let parsed = url::Url::parse(trimmed).map_err(|_| "链接格式无效".to_string())?;
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return Err("仅支持打开 http/https 链接".to_string());
+    }
+    let url_str = parsed.as_str();
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url_str])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("无法打开浏览器: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url_str)
+            .spawn()
+            .map_err(|e| format!("无法打开浏览器: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url_str)
+            .spawn()
+            .map_err(|e| format!("无法打开浏览器: {e}"))?;
+        Ok(())
+    }
+}
+
+pub fn open_download_folder(target_path: Option<String>) -> Result<(), String> {
+    let settings = load_settings();
+    let base_dir = if settings.download_dir.trim().is_empty() {
+        default_download_dir()
+    } else {
+        PathBuf::from(settings.download_dir)
+    };
+    let _ = std::fs::create_dir_all(&base_dir);
+
+    let resolved = target_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| base_dir.clone());
+
+    let (is_file, path_to_open) = if resolved.is_file() {
+        (true, resolved)
+    } else if resolved.is_dir() {
+        (false, resolved)
+    } else if let Some(parent) = resolved.parent() {
+        if parent.is_dir() {
+            (false, parent.to_path_buf())
+        } else {
+            (false, base_dir)
+        }
+    } else {
+        (false, base_dir)
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("explorer");
+        if is_file {
+            cmd.arg(format!("/select,{}", path_to_open.to_string_lossy()));
+        } else {
+            cmd.arg(&path_to_open);
+        }
+        cmd.spawn().map_err(|e| format!("打开文件夹失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = is_file;
+        std::process::Command::new("open")
+            .arg(&path_to_open)
+            .spawn()
+            .map_err(|e| format!("打开文件夹失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dir = if is_file {
+            path_to_open.parent().unwrap_or(Path::new(".")).to_path_buf()
+        } else {
+            path_to_open
+        };
+        std::process::Command::new("xdg-open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("打开文件夹失败: {e}"))?;
+        Ok(())
     }
 }
 
@@ -524,6 +764,9 @@ pub async fn enqueue_downloads(items: Vec<DownloadRequestItem>) -> Vec<DownloadT
             };
             q.tasks.insert(0, task.clone());
             added.push(task);
+        }
+        if !added.is_empty() {
+            save_persisted_downloads(&q.tasks);
         }
     }
     drain_queue().await;
@@ -787,6 +1030,7 @@ fn drain_queue() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Sen
 
                 let mut q = queue_state().lock().await;
                 q.cancels.remove(&task.id);
+                let was_paused = q.paused_ids.remove(&task.id);
                 q.active = q.active.saturating_sub(1);
                 if let Some(t) = q.tasks.iter_mut().find(|x| x.id == task.id) {
                     match result {
@@ -795,8 +1039,13 @@ fn drain_queue() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Sen
                             t.progress = 100;
                         }
                         Err(e) if e == "__CANCELLED__" => {
-                            t.status = "cancelled".to_string();
-                            t.error = "已取消".to_string();
+                            if was_paused {
+                                t.status = "paused".to_string();
+                                t.error = String::new();
+                            } else {
+                                t.status = "cancelled".to_string();
+                                t.error = "已取消".to_string();
+                            }
                             let _ = std::fs::remove_file(&part_path);
                         }
                         Err(e) => {
@@ -806,6 +1055,7 @@ fn drain_queue() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Sen
                         }
                     }
                 }
+                save_persisted_downloads(&q.tasks);
                 drop(q);
                 drain_queue().await;
             });

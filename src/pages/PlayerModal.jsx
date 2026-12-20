@@ -20,7 +20,14 @@ import {
   Fingerprint,
   RefreshCw,
   Activity,
+  Play,
+  Pause,
+  Repeat,
+  RotateCcw,
+  RotateCw,
 } from 'lucide-react';
+import ContextMenu from '../components/ContextMenu.jsx';
+import Select from '../components/Select.jsx';
 import {
   addDownloads,
   downloadFfmpeg,
@@ -82,6 +89,8 @@ export default function PlayerModal({
   const [pinned, setPinned] = useState(false);
   const [isPlaying, setIsPlaying] = useState(true);
   const [rotatingFp, setRotatingFp] = useState(false);
+  const [loopSingle, setLoopSingle] = useState(false);
+  const [videoMenu, setVideoMenu] = useState(null);
 
   const videoRef = useRef(null);
   const stageRef = useRef(null);
@@ -499,7 +508,15 @@ export default function PlayerModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 backdrop-blur-xl sm:p-5">
       <div className="flex h-[90vh] w-full max-w-6xl overflow-hidden rounded-2xl border border-white/10 bg-zinc-950 text-zinc-100 shadow-2xl shadow-black/80">
         {/* 左侧沉浸式播放舞台 */}
-        <div ref={stageRef} className="relative flex flex-1 flex-col overflow-hidden bg-zinc-950">
+        <div
+          ref={stageRef}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setVideoMenu({ x: e.clientX, y: e.clientY });
+          }}
+          className="relative flex flex-1 flex-col overflow-hidden bg-zinc-950"
+        >
           {/* 柔和封面环境光底图：消除竖屏短剧左右纯黑死边 */}
           {(drama.cover || detail?.cover) && (
             <img
@@ -604,18 +621,15 @@ export default function PlayerModal({
               >
                 <SkipForward className="h-3.5 w-3.5" />
               </button>
-              <select
+              <Select
                 value={speed}
-                onChange={(e) => setSpeed(Number(e.target.value))}
-                className="h-7 rounded bg-white/10 px-2 text-[11px] leading-none text-white outline-none hover:bg-white/20"
+                onChange={(v) => setSpeed(Number(v))}
+                theme="dark"
+                align="right"
                 title="倍速 (S/D)"
-              >
-                {SPEEDS.map((s) => (
-                  <option key={s} value={s} className="bg-zinc-900">
-                    {s}x
-                  </option>
-                ))}
-              </select>
+                className="h-7 px-2 text-[11px]"
+                options={SPEEDS.map((s) => ({ value: s, label: `${s}x` }))}
+              />
             </div>
           </div>
 
@@ -689,6 +703,7 @@ export default function PlayerModal({
                   src={playUrl}
                   controls
                   autoPlay
+                  loop={loopSingle}
                   playsInline
                   onPlay={() => setIsPlaying(true)}
                   onPause={() => setIsPlaying(false)}
@@ -1027,6 +1042,105 @@ export default function PlayerModal({
           )}
         </aside>
       </div>
+
+      {videoMenu && (
+        <ContextMenu
+          x={videoMenu.x}
+          y={videoMenu.y}
+          theme="dark"
+          onClose={() => setVideoMenu(null)}
+          items={[
+            {
+              label: isPlaying ? '暂停播放' : '继续播放',
+              icon: isPlaying ? Pause : Play,
+              shortcut: '空格',
+              disabled: !playUrl,
+              onClick: () => {
+                const v = videoRef.current;
+                if (!v) return;
+                if (v.paused) v.play().catch(() => {});
+                else v.pause();
+              },
+            },
+            {
+              label: '快退 10 秒',
+              icon: RotateCcw,
+              shortcut: '←',
+              disabled: !playUrl,
+              onClick: () => {
+                if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 10);
+              },
+            },
+            {
+              label: '快进 10 秒',
+              icon: RotateCw,
+              shortcut: '→',
+              disabled: !playUrl,
+              onClick: () => {
+                if (videoRef.current) videoRef.current.currentTime += 10;
+              },
+            },
+            { type: 'divider' },
+            {
+              label: '单集循环',
+              icon: Repeat,
+              checked: loopSingle,
+              onClick: () => setLoopSingle((v) => !v),
+            },
+            {
+              label: '自动连播',
+              icon: SkipForward,
+              checked: autoNext,
+              onClick: () => setAutoNext((v) => !v),
+            },
+            {
+              label: '开启弹幕',
+              icon: MessageSquare,
+              checked: prefs.danmakuEnabled,
+              onClick: () => updatePref({ danmakuEnabled: !prefs.danmakuEnabled }),
+            },
+            {
+              label: fitMode === 'cover' ? '切换为适应窗口' : '切换为画面铺满',
+              icon: Monitor,
+              onClick: toggleFitMode,
+            },
+            { type: 'divider' },
+            {
+              label: '画中画',
+              icon: PictureInPicture2,
+              disabled: !playUrl,
+              onClick: togglePiP,
+            },
+            {
+              label: pinned ? '取消窗口置顶' : '窗口置顶',
+              icon: pinned ? PinOff : Pin,
+              onClick: togglePin,
+            },
+            {
+              label: '全屏播放',
+              icon: Maximize2,
+              shortcut: 'F',
+              onClick: () => {
+                if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+                else stageRef.current?.requestFullscreen?.().catch(() => {});
+              },
+            },
+            { type: 'divider' },
+            {
+              label: '下载本集',
+              icon: Download,
+              disabled: !currentEp,
+              onClick: handleDownloadCurrent,
+            },
+            {
+              label: '切换设备指纹并重试',
+              icon: Fingerprint,
+              disabled: !currentEp || !detail || rotatingFp,
+              onClick: handleRotateAndRetry,
+            },
+          ]}
+        />
+      )}
     </div>
   );
 }
