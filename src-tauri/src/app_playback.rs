@@ -669,6 +669,26 @@ pub async fn fetch_app_play_url(vid: &str) -> Result<PlayUrlResponse, String> {
     if vid.is_empty() || !vid.chars().all(|c| c.is_ascii_digit()) {
         return Err("无效的分集 ID".to_string());
     }
+
+    // 最多 2 轮：第 1 轮使用当前设备身份；若全部域名/接口失败（常见于单设备频控），
+    // 自动清空并轮换全新匿名设备指纹后重试第 2 轮。
+    let mut last_err = String::from("App 端未获取到该集播放直链");
+    for attempt in 0..2 {
+        if attempt == 1 {
+            crate::app_search::clear_device_identity();
+            tokio::time::sleep(Duration::from_millis(260)).await;
+        }
+        match fetch_app_play_url_once(vid).await {
+            Ok(res) => return Ok(res),
+            Err(e) => {
+                last_err = e;
+            }
+        }
+    }
+    Err(last_err)
+}
+
+async fn fetch_app_play_url_once(vid: &str) -> Result<PlayUrlResponse, String> {
     let identity = get_device_identity().await?;
 
     // 1. 优先走 video_tab GET 接口（player 签名族，可稳定获取全集直链）

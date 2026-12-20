@@ -21,7 +21,7 @@ jobs:
             args: '--target x86_64-apple-darwin'
             label: macOS (Intel)
           - platform: ubuntu-22.04
-            args: ''
+            args: '--bundles deb,appimage'
             label: Linux (x64)
           - platform: windows-latest
             args: ''

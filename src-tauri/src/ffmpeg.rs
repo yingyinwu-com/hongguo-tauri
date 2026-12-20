@@ -159,6 +159,7 @@ fn dl_state() -> &'static Mutex<FfmpegDownloadState> {
 }
 
 fn hidden_cmd(bin: &str) -> Command {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut cmd = Command::new(bin);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);

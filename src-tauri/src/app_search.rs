@@ -227,6 +227,12 @@ fn extract_id(resp: &Value, key: &str) -> Option<String> {
     }
 }
 
+pub(crate) fn clear_device_identity() {
+    if let Ok(mut g) = device_cache().write() {
+        *g = None;
+    }
+}
+
 pub(crate) async fn get_device_identity() -> Result<DeviceIdentity, String> {
     if let Some(id) = device_cache().read().ok().and_then(|g| g.clone()) {
         return Ok(id);
