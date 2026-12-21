@@ -50,6 +50,8 @@ const THEME_OPTIONS = [
 
 const SIDEBAR_MODULES = [
   { id: 'browse', label: '发现热播' },
+  { id: 'recommend', label: '热播推荐' },
+  { id: 'immersive', label: '沉浸刷剧' },
   { id: 'search', label: '搜索短剧' },
   { id: 'downloads', label: '下载管理' },
   { id: 'history', label: '观看记录' },

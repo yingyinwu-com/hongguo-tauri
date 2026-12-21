@@ -17,6 +17,9 @@ import {
   UserCircle2,
   ArrowUpCircle,
   RefreshCw,
+  Clapperboard,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import { checkForUpdates, getAccountStatus, refreshAccountProfile } from './lib/api';
 import { getFavorites, getPrefs, markFavoriteSeen, savePrefs, toggleFavorite } from './lib/storage';
@@ -25,6 +28,8 @@ import ContextMenu from './components/ContextMenu.jsx';
 
 // 按路由懒加载，确保首屏冷启动极快
 const BrowsePage = lazy(() => import('./pages/BrowsePage.jsx'));
+const RecommendPage = lazy(() => import('./pages/RecommendPage.jsx'));
+const ImmersivePage = lazy(() => import('./pages/ImmersivePage.jsx'));
 const SearchPage = lazy(() => import('./pages/SearchPage.jsx'));
 const HistoryPage = lazy(() => import('./pages/HistoryPage.jsx'));
 const DownloadsPage = lazy(() => import('./pages/DownloadsPage.jsx'));
@@ -37,6 +42,8 @@ const NAV_GROUPS = [
     title: '探索',
     items: [
       { id: 'browse', label: '发现热播', icon: Flame },
+      { id: 'recommend', label: '热播推荐', icon: Sparkles },
+      { id: 'immersive', label: '沉浸刷剧', icon: Clapperboard },
       { id: 'search', label: '搜索短剧', icon: Search },
     ],
   },
@@ -59,6 +66,8 @@ const NAV_GROUPS = [
 
 const TAB_TITLE = {
   browse: '发现热播',
+  recommend: '热播推荐',
+  immersive: '沉浸刷剧',
   search: '搜索短剧',
   downloads: '下载管理',
   history: '观看记录',
@@ -103,8 +112,10 @@ export default function App() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [syncVersion, setSyncVersion] = useState(0);
   const [browseRefreshSignal, setBrowseRefreshSignal] = useState(0);
+  const [immersiveFeed, setImmersiveFeed] = useState(null);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [globalMenu, setGlobalMenu] = useState(null);
+  const sidebarCollapsed = Boolean(prefs.sidebarCollapsed);
 
   useEffect(() => {
     applyThemeClass(prefs.theme);
@@ -180,23 +191,34 @@ export default function App() {
     setSyncVersion((v) => v + 1);
   }, []);
 
+  const handleStartImmersive = useCallback((feed) => {
+    setImmersiveFeed({ ...feed, _ts: Date.now() });
+    setActiveTab('immersive');
+  }, []);
+
   const themeInfo = THEME_META[prefs.theme] || THEME_META.dark;
   const ThemeIcon = themeInfo.icon;
 
   return (
     <div className="ambient-bg flex h-screen w-screen overflow-hidden bg-background text-foreground">
       {/* 现代毛玻璃侧边导航 */}
-      <aside className="flex w-[212px] shrink-0 flex-col border-r border-border/70 bg-card/55 px-3 py-4 backdrop-blur-xl select-none">
-        <div className="mb-6 flex items-center gap-2.5 px-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-primary via-rose-500 to-orange-400 text-white shadow-md shadow-primary/25">
+      <aside
+        className={`flex shrink-0 flex-col border-r border-border/70 bg-card/55 py-4 backdrop-blur-xl select-none transition-[width] duration-200 ${
+          sidebarCollapsed ? 'w-[68px] px-2' : 'w-[212px] px-3'
+        }`}
+      >
+        <div className={`mb-6 flex items-center ${sidebarCollapsed ? 'justify-center px-0' : 'gap-2.5 px-2'}`}>
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary via-rose-500 to-orange-400 text-white shadow-md shadow-primary/25">
             <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
           </div>
-          <div className="min-w-0 leading-tight">
-            <div className="flex items-center gap-1">
-              <span className="truncate text-[14px] font-semibold tracking-tight">红果短剧</span>
+          {!sidebarCollapsed && (
+            <div className="min-w-0 leading-tight">
+              <div className="flex items-center gap-1">
+                <span className="truncate text-[14px] font-semibold tracking-tight">红果短剧</span>
+              </div>
+              <span className="text-[10px] font-medium tracking-wide text-muted-foreground">极速影院</span>
             </div>
-            <span className="text-[10px] font-medium tracking-wide text-muted-foreground">极速影院</span>
-          </div>
+          )}
         </div>
 
         <nav className="flex flex-1 flex-col gap-5 overflow-y-auto pr-0.5">
@@ -207,16 +229,21 @@ export default function App() {
             if (!visibleItems.length) return null;
             return (
               <div key={group.title} className="flex flex-col gap-1">
-                <span className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/70">
-                  {group.title}
-                </span>
+                {!sidebarCollapsed && (
+                  <span className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/70">
+                    {group.title}
+                  </span>
+                )}
                 {visibleItems.map(({ id, label, icon: Icon }) => {
                   const active = activeTab === id;
                   return (
                     <button
                       key={id}
                       onClick={() => setActiveTab(id)}
-                      className={`group relative flex items-center justify-between rounded-lg px-2.5 py-2 text-[13px] transition-all duration-150 ${
+                      title={sidebarCollapsed ? label : undefined}
+                      className={`group relative flex items-center rounded-lg py-2 text-[13px] transition-all duration-150 ${
+                        sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
+                      } ${
                         active
                           ? 'bg-primary/12 font-semibold text-foreground shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.25)]'
                           : 'text-muted-foreground hover:bg-secondary/70 hover:text-foreground'
@@ -228,14 +255,14 @@ export default function App() {
                             active ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground'
                           }`}
                         />
-                        <span>{label}</span>
+                        {!sidebarCollapsed && <span>{label}</span>}
                       </span>
-                      {id === 'favorites' && updatedFavCount > 0 && (
+                      {!sidebarCollapsed && id === 'favorites' && updatedFavCount > 0 && (
                         <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground tabular-nums shadow-sm">
                           {updatedFavCount}
                         </span>
                       )}
-                      {id === 'settings' && updateInfo?.has_update && (
+                      {!sidebarCollapsed && id === 'settings' && updateInfo?.has_update && (
                         <span className="h-2 w-2 rounded-full bg-primary" title={`发现新版本 v${updateInfo.latest_version}`} />
                       )}
                     </button>
@@ -249,8 +276,31 @@ export default function App() {
         <div className="mt-3 space-y-2">
           <button
             type="button"
+            onClick={() => handleUpdatePrefs({ sidebarCollapsed: !sidebarCollapsed })}
+            title={sidebarCollapsed ? '展开菜单' : '收起菜单'}
+            className={`flex w-full items-center rounded-xl border border-border/70 bg-background/50 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground ${
+              sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
+            }`}
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="h-4 w-4" />
+            ) : (
+              <>
+                <span className="flex items-center gap-2">
+                  <PanelLeftClose className="h-3.5 w-3.5" />
+                  <span>收起菜单</span>
+                </span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setAccountOpen(true)}
-            className="flex w-full items-center gap-2 rounded-xl border border-border/70 bg-background/50 px-2.5 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-secondary"
+            title={accountStatus?.signed_in && accountStatus.account ? accountStatus.account.nickname : '登录红果账号'}
+            className={`flex w-full items-center rounded-xl border border-border/70 bg-background/50 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-secondary ${
+              sidebarCollapsed ? 'justify-center px-0' : 'gap-2 px-2.5'
+            }`}
           >
             {accountStatus?.signed_in && accountStatus.account?.avatar_url ? (
               <img
@@ -262,27 +312,31 @@ export default function App() {
             ) : (
               <UserCircle2 className={`h-4 w-4 shrink-0 ${accountStatus?.signed_in ? 'text-emerald-500' : 'text-muted-foreground'}`} />
             )}
-            <div className="min-w-0 flex-1">
-              <div className="truncate">
-                {accountStatus?.signed_in && accountStatus.account ? accountStatus.account.nickname : '登录红果账号'}
+            {!sidebarCollapsed && (
+              <div className="min-w-0 flex-1">
+                <div className="truncate">
+                  {accountStatus?.signed_in && accountStatus.account ? accountStatus.account.nickname : '登录红果账号'}
+                </div>
+                <div className="text-[10px] text-muted-foreground">
+                  {accountStatus?.signed_in ? '点击同步收藏与记录' : '同步云端追剧进度'}
+                </div>
               </div>
-              <div className="text-[10px] text-muted-foreground">
-                {accountStatus?.signed_in ? '点击同步收藏与记录' : '同步云端追剧进度'}
-              </div>
-            </div>
+            )}
           </button>
 
           <div className="rounded-xl border border-border/70 bg-background/50 p-1.5">
             <button
               onClick={cycleTheme}
-              className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
-              title="点击切换外观主题"
+              className={`flex w-full items-center rounded-lg py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary ${
+                sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2'
+              }`}
+              title={`切换外观主题（当前：${themeInfo.label}）`}
             >
               <span className="flex items-center gap-2">
                 <ThemeIcon className="h-3.5 w-3.5 text-primary" />
-                <span>{themeInfo.label}外观</span>
+                {!sidebarCollapsed && <span>{themeInfo.label}外观</span>}
               </span>
-              <Sparkles className="h-3 w-3 text-muted-foreground" />
+              {!sidebarCollapsed && <Sparkles className="h-3 w-3 text-muted-foreground" />}
             </button>
           </div>
         </div>
@@ -323,7 +377,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                if (activeTab === 'browse') setBrowseRefreshSignal((v) => v + 1);
+                if (activeTab === 'browse' || activeTab === 'recommend') setBrowseRefreshSignal((v) => v + 1);
                 else setActiveTab('browse');
               }}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
@@ -357,7 +411,7 @@ export default function App() {
           </div>
         </header>
 
-        <div key={activeTab} className="animate-page-in flex-1 overflow-y-auto">
+        <div key={activeTab} className={`animate-page-in flex-1 ${activeTab === 'immersive' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
           <Suspense fallback={<PageFallback />}>
             {activeTab === 'browse' && (
               <BrowsePage
@@ -365,6 +419,23 @@ export default function App() {
                 favoriteIds={favoriteIds}
                 onToggleFavorite={handleToggleFavorite}
                 refreshSignal={browseRefreshSignal}
+              />
+            )}
+            {activeTab === 'recommend' && (
+              <RecommendPage
+                onSelectDrama={setSelectedDrama}
+                onStartImmersive={handleStartImmersive}
+                favoriteIds={favoriteIds}
+                onToggleFavorite={handleToggleFavorite}
+                refreshSignal={browseRefreshSignal}
+              />
+            )}
+            {activeTab === 'immersive' && (
+              <ImmersivePage
+                initialFeed={immersiveFeed}
+                favoriteIds={favoriteIds}
+                onToggleFavorite={handleToggleFavorite}
+                onOpenFullPlayer={setSelectedDrama}
               />
             )}
             {activeTab === 'search' && (
@@ -430,6 +501,16 @@ export default function App() {
               label: '发现热播',
               icon: Flame,
               onClick: () => setActiveTab('browse'),
+            },
+            {
+              label: '热播推荐',
+              icon: Sparkles,
+              onClick: () => setActiveTab('recommend'),
+            },
+            {
+              label: '沉浸刷剧',
+              icon: Clapperboard,
+              onClick: () => setActiveTab('immersive'),
             },
             {
               label: '搜索短剧',

@@ -10,8 +10,11 @@ export const DEFAULT_PREFS = {
   danmakuOpacity: 0.85,
   danmakuFontSize: 16,
   danmakuBlockedWords: [],
+  sidebarCollapsed: false,
   sidebarVisible: {
     browse: true,
+    recommend: true,
+    immersive: true,
     search: true,
     downloads: true,
     history: true,
