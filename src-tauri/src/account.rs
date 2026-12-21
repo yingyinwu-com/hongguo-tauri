@@ -40,10 +40,7 @@ fn account_client() -> &'static Client {
 }
 
 fn session_file() -> PathBuf {
-    let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let dir = base.join(".data");
-    let _ = std::fs::create_dir_all(&dir);
-    dir.join("account-session.json")
+    crate::ffmpeg::data_dir().join("account-session.json")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

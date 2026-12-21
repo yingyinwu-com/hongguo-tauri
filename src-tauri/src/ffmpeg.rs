@@ -16,9 +16,23 @@ const FFMPEG_WIN_URL: &str =
     "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
 const MAX_CONCURRENT_DOWNLOADS: usize = 2;
 
-fn data_dir() -> PathBuf {
-    let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let dir = base.join(".data");
+static APP_BASE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+#[cfg_attr(not(mobile), allow(dead_code))]
+pub fn set_app_base_dir(dir: PathBuf) {
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = APP_BASE_DIR.set(dir);
+}
+
+pub(crate) fn app_base_dir() -> PathBuf {
+    if let Some(dir) = APP_BASE_DIR.get() {
+        return dir.clone();
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+pub(crate) fn data_dir() -> PathBuf {
+    let dir = app_base_dir().join(".data");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -28,8 +42,7 @@ fn settings_file() -> PathBuf {
 }
 
 fn tools_ffmpeg_dir() -> PathBuf {
-    let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let dir = base.join(".tools").join("ffmpeg");
+    let dir = app_base_dir().join(".tools").join("ffmpeg");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -50,8 +63,7 @@ fn transcode_cache_dir() -> PathBuf {
 }
 
 fn default_download_dir() -> PathBuf {
-    let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    base.join("downloads")
+    app_base_dir().join("downloads")
 }
 
 fn http_client() -> &'static Client {
@@ -655,6 +667,11 @@ pub fn open_external_url(raw_url: String) -> Result<(), String> {
             .map_err(|e| format!("无法打开浏览器: {e}"))?;
         Ok(())
     }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = url_str;
+        Err("当前移动平台暂不支持直接调用系统打开".to_string())
+    }
 }
 
 pub fn open_download_folder(target_path: Option<String>) -> Result<(), String> {
@@ -720,6 +737,11 @@ pub fn open_download_folder(target_path: Option<String>) -> Result<(), String> {
             .map_err(|e| format!("打开文件夹失败: {e}"))?;
         Ok(())
     }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (is_file, path_to_open);
+        Err("当前移动平台暂不支持直接调用系统打开".to_string())
+    }
 }
 
 pub async fn enqueue_downloads(items: Vec<DownloadRequestItem>) -> Vec<DownloadTask> {
@@ -774,8 +796,7 @@ pub async fn enqueue_downloads(items: Vec<DownloadRequestItem>) -> Vec<DownloadT
     added
 }
 
-#[allow(dead_code)]
-fn decrypted_cache_dir() -> PathBuf {
+pub(crate) fn decrypted_cache_dir() -> PathBuf {
     let dir = data_dir().join("decrypted-cache");
     let _ = std::fs::create_dir_all(&dir);
     dir

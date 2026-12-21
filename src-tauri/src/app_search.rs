@@ -387,8 +387,7 @@ fn extract_id(resp: &Value, key: &str) -> Option<String> {
 }
 
 pub(crate) fn clear_decrypted_cache_dir() {
-    let base = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let dir = base.join(".data").join("decrypted-cache");
+    let dir = crate::ffmpeg::decrypted_cache_dir();
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let p = entry.path();

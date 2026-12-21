@@ -205,10 +205,10 @@ export default function App() {
   const ThemeIcon = themeInfo.icon;
 
   return (
-    <div className="ambient-bg flex h-screen w-screen overflow-hidden bg-background text-foreground">
+    <div className="ambient-bg flex h-[100dvh] w-screen overflow-hidden bg-background text-foreground">
       {/* 现代毛玻璃侧边导航 */}
       <aside
-        className={`flex shrink-0 flex-col border-r border-border/70 bg-card/55 py-4 backdrop-blur-xl select-none transition-[width] duration-200 ${
+        className={`hidden shrink-0 flex-col border-r border-border/70 bg-card/55 py-4 backdrop-blur-xl select-none transition-[width] duration-200 md:flex ${
           sidebarCollapsed ? 'w-[68px] px-2' : 'w-[212px] px-3'
         }`}
       >
@@ -351,11 +351,11 @@ export default function App() {
       {/* 主内容区 */}
       <main className="flex flex-1 flex-col overflow-hidden">
         {/* 极简通透顶部工具栏 */}
-        <header className="flex h-13 shrink-0 items-center justify-between border-b border-border/60 bg-background/60 px-6 py-2.5 backdrop-blur-xl">
+        <header className="safe-pt flex shrink-0 items-center justify-between border-b border-border/60 bg-background/60 px-3 py-2.5 backdrop-blur-xl md:px-6">
           <div className="flex items-center gap-2.5">
             <h2 className="text-[14px] font-semibold tracking-tight">{TAB_TITLE[activeTab]}</h2>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             {updateInfo?.has_update && (
               <button
                 type="button"
@@ -363,23 +363,44 @@ export default function App() {
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15"
               >
                 <ArrowUpCircle className="h-3.5 w-3.5" />
-                <span>发现新版本 v{updateInfo.latest_version}</span>
+                <span className="hidden sm:inline">发现新版本 v{updateInfo.latest_version}</span>
               </button>
             )}
             {activeTab !== 'search' && (
               <button
                 onClick={() => setActiveTab('search')}
-                className="inline-flex h-8 w-52 items-center justify-between rounded-lg border border-border/80 bg-card/70 px-3 text-xs text-muted-foreground transition-all hover:border-primary/40 hover:bg-card hover:text-foreground"
+                aria-label="搜索短剧"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border/80 bg-card/70 text-xs text-muted-foreground transition-all hover:border-primary/40 hover:bg-card hover:text-foreground sm:w-52 sm:justify-between sm:px-3"
               >
                 <span className="flex items-center gap-1.5">
                   <Search className="h-3.5 w-3.5" />
-                  <span>搜索短剧、题材...</span>
+                  <span className="hidden sm:inline">搜索短剧、题材...</span>
                 </span>
-                <kbd className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                <kbd className="hidden rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground sm:inline">
                   搜
                 </kbd>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setActiveTab('downloads')}
+              title="下载管理"
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border/80 bg-card/70 text-xs transition-colors hover:bg-secondary md:hidden ${
+                activeTab === 'downloads' ? 'border-primary/40 text-primary' : 'text-foreground'
+              }`}
+            >
+              <Download className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('history')}
+              title="观看记录"
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border/80 bg-card/70 text-xs transition-colors hover:bg-secondary md:hidden ${
+                activeTab === 'history' ? 'border-primary/40 text-primary' : 'text-foreground'
+              }`}
+            >
+              <Clock className="h-3.5 w-3.5" />
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -475,6 +496,40 @@ export default function App() {
             )}
           </Suspense>
         </div>
+
+        {/* 移动端底部导航栏 */}
+        <nav className="safe-pb flex shrink-0 items-center justify-around border-t border-border/70 bg-card/85 px-1 pt-1.5 pb-1.5 backdrop-blur-xl select-none md:hidden">
+          {[
+            { id: 'browse', label: '发现', icon: Flame },
+            { id: 'recommend', label: '推荐', icon: Sparkles },
+            { id: 'immersive', label: '刷剧', icon: Clapperboard },
+            { id: 'favorites', label: '收藏', icon: Heart },
+            { id: 'settings', label: '设置', icon: Settings },
+          ].map(({ id, label, icon: Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`relative flex flex-1 flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-medium transition-colors ${
+                  active ? 'text-primary' : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Icon className="h-[18px] w-[18px]" />
+                <span>{label}</span>
+                {id === 'favorites' && updatedFavCount > 0 && (
+                  <span className="absolute right-[22%] top-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold leading-none text-primary-foreground tabular-nums">
+                    {updatedFavCount}
+                  </span>
+                )}
+                {id === 'settings' && updateInfo?.has_update && (
+                  <span className="absolute right-[28%] top-0.5 h-1.5 w-1.5 rounded-full bg-primary" />
+                )}
+              </button>
+            );
+          })}
+        </nav>
       </main>
 
       {selectedDrama && (

@@ -505,8 +505,8 @@ export default function PlayerModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-2.5 backdrop-blur-xl sm:p-4">
-      <div className="flex h-[92vh] w-full max-w-[1280px] overflow-hidden rounded-2xl border border-white/10 bg-zinc-950 text-zinc-100 shadow-2xl shadow-black/80">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-0 backdrop-blur-xl sm:p-4">
+      <div className="safe-pt safe-pb flex h-full w-full max-w-[1280px] flex-col overflow-hidden border-0 border-white/10 bg-zinc-950 text-zinc-100 shadow-2xl shadow-black/80 sm:h-[92vh] sm:rounded-2xl sm:border md:flex-row">
         {/* 左侧沉浸式播放舞台 */}
         <div
           ref={stageRef}
@@ -630,6 +630,13 @@ export default function PlayerModal({
                 className="h-7 px-2 text-[11px]"
                 options={SPEEDS.map((s) => ({ value: s, label: `${s}x` }))}
               />
+              <button
+                onClick={onClose}
+                className="inline-flex h-7 w-7 items-center justify-center rounded bg-white/10 text-white/80 hover:bg-white/20 md:hidden"
+                title="关闭"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
 
@@ -845,7 +852,7 @@ export default function PlayerModal({
         </div>
 
         {/* 右侧栏：统一深色影院主题（选集 / 评论 / 弹幕设置） */}
-        <aside className="flex w-[290px] shrink-0 flex-col border-l border-white/10 bg-zinc-900/95 text-zinc-100">
+        <aside className="flex h-[42%] w-full shrink-0 flex-col border-t border-white/10 bg-zinc-900/95 text-zinc-100 md:h-auto md:w-[290px] md:border-l md:border-t-0">
           <div className="flex items-center justify-between border-b border-white/10 px-3 py-2.5">
             <div className="inline-flex items-center gap-0.5 rounded-lg border border-white/10 bg-black/40 p-0.5">
               {[
@@ -868,7 +875,7 @@ export default function PlayerModal({
             </div>
             <button
               onClick={onClose}
-              className="rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-white/10 hover:text-white"
+              className="hidden rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-white/10 hover:text-white md:inline-flex"
               title="关闭 (Esc)"
             >
               <X className="h-4 w-4" />

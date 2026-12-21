@@ -326,8 +326,18 @@ async fn account_pull_history() -> Result<Vec<account::CloudHistoryItem>, String
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    ffmpeg::ensure_local_stream_server();
     tauri::Builder::default()
+        .setup(|_app| {
+            #[cfg(mobile)]
+            {
+                use tauri::Manager;
+                if let Ok(dir) = _app.path().app_data_dir() {
+                    ffmpeg::set_app_base_dir(dir);
+                }
+            }
+            ffmpeg::ensure_local_stream_server();
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             browse_catalog,
             search_dramas,

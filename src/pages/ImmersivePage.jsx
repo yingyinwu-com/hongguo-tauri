@@ -570,7 +570,7 @@ export default function ImmersivePage({
         ) : (
           <div className="relative flex h-full max-h-[820px] items-center justify-center gap-4">
             {/* 居中竖屏播放器 */}
-            <div className="relative flex aspect-[9/16] h-full max-w-[calc(100vw-240px)] items-center justify-center overflow-hidden rounded-2xl bg-black shadow-2xl ring-1 ring-white/15">
+            <div className="relative flex aspect-[9/16] h-full w-full max-w-full items-center justify-center overflow-hidden rounded-2xl bg-black shadow-2xl ring-1 ring-white/15 md:w-auto md:max-w-[calc(100vw-240px)]">
               {playUrl ? (
                 <video
                   ref={videoRef}

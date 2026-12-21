@@ -1060,10 +1060,7 @@ async fn extract_play_from_outer(outer: &Value, vid: &str, pref: &QualityPref, v
 }
 
 fn decrypted_cache_dir() -> std::path::PathBuf {
-    let base = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let dir = base.join(".data").join("decrypted-cache");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    crate::ffmpeg::decrypted_cache_dir()
 }
 
 fn safe_vid_name(raw: &str) -> String {

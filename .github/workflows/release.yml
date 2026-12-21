@@ -8,6 +8,7 @@ on:
 
 jobs:
   build-tauri:
+    if: startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: write
     strategy:
@@ -81,6 +82,8 @@ jobs:
             echo "| macOS (Intel) | Intel 芯片 | [hongguo_${VER}_x64.dmg](${BASE}/hongguo_${VER}_x64.dmg) |"
             echo "| Linux (x64) | AppImage 免安装 | [hongguo_${VER}_amd64.AppImage](${BASE}/hongguo_${VER}_amd64.AppImage) |"
             echo "| Linux (x64) | deb 安装包 | [hongguo_${VER}_amd64.deb](${BASE}/hongguo_${VER}_amd64.deb) |"
+            echo "| Android (ARM64) | 安卓安装包（可直接安装） | [hongguo_${VER}_android-arm64.apk](${BASE}/hongguo_${VER}_android-arm64.apk) |"
+            echo "| iOS (ARM64) | 无签名 IPA（巨魔/自签安装） | [hongguo_${VER}_ios-unsigned.ipa](${BASE}/hongguo_${VER}_ios-unsigned.ipa) |"
             echo "| 校验文件 | SHA-256 校验值 | [SHA256SUMS.txt](${BASE}/SHA256SUMS.txt) |"
             echo ""
             echo "> 如遇下载较慢，可在应用内「偏好设置 → 版本与热更新」中检查并下载最新版本。"
@@ -114,3 +117,250 @@ jobs:
             "$hash  hongguo_${ver}_win-x64.exe" | Set-Content -Path "src-tauri/target/release/SHA256SUMS.txt" -Encoding ASCII
             gh release upload "${{ github.ref_name }}" $portable "src-tauri/target/release/SHA256SUMS.txt" --clobber
           }
+
+  build-android:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Rust stable with Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK & NDK components
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Initialize Android project
+        run: npx tauri android init --ci --skip-targets-install
+
+      - name: Enable cleartext HTTP traffic in AndroidManifest
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const manifest = "src-tauri/gen/android/app/src/main/AndroidManifest.xml";
+            if (!fs.existsSync(manifest)) {
+              console.error("AndroidManifest.xml not found:", manifest);
+              process.exit(1);
+            }
+            let xml = fs.readFileSync(manifest, "utf8");
+            if (!xml.includes("android:usesCleartextTraffic")) {
+              xml = xml.replace(/<application\b/, "<application android:usesCleartextTraffic=\"true\"");
+              fs.writeFileSync(manifest, xml, "utf8");
+              console.log("Injected android:usesCleartextTraffic=true");
+            }
+          '
+
+      - name: Build Android APK (ARM64)
+        run: npx tauri android build --apk --target aarch64
+
+      - name: Package and sign APK
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER=$(node -p "require('./package.json').version")
+          fi
+          mkdir -p dist-mobile
+          RAW_APK=$(find src-tauri/gen/android/app/build/outputs/apk -type f -name "*release*.apk" | head -n 1)
+          if [ -z "$RAW_APK" ]; then
+            echo "ERROR: No release APK found"
+            find src-tauri/gen/android/app/build/outputs/apk -type f || true
+            exit 1
+          fi
+          echo "Found APK: $RAW_APK"
+          OUT_APK="dist-mobile/hongguo_${VER}_android-arm64.apk"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          if "$BUILD_TOOLS/apksigner" verify "$RAW_APK" >/dev/null 2>&1; then
+            cp "$RAW_APK" "$OUT_APK"
+          else
+            echo "APK is unsigned, signing with generated keystore..."
+            KEYSTORE="/tmp/hongguo-release.keystore"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE" \
+              -alias hongguo \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass android \
+              -keypass android \
+              -dname "CN=hongguo, OU=Mobile, O=hongguo, L=City, ST=State, C=CN"
+            ALIGNED="/tmp/hongguo-aligned.apk"
+            "$BUILD_TOOLS/zipalign" -f -p 4 "$RAW_APK" "$ALIGNED"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks "$KEYSTORE" \
+              --ks-key-alias hongguo \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --out "$OUT_APK" \
+              "$ALIGNED"
+            "$BUILD_TOOLS/apksigner" verify "$OUT_APK"
+          fi
+          ls -lh "$OUT_APK"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist-mobile/*.apk
+          if-no-files-found: error
+
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Rust stable with iOS target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Initialize iOS project
+        run: npx tauri ios init --ci --skip-targets-install
+
+      - name: Allow arbitrary & local HTTP loads in Info.plist
+        shell: bash
+        run: |
+          PLIST=$(find src-tauri/gen/apple -name "Info.plist" -not -path "*/build/*" -not -path "*/DerivedData/*" | while read -r p; do
+            if /usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$p" >/dev/null 2>&1; then
+              echo "$p"
+              break
+            fi
+          done)
+          if [ -z "$PLIST" ]; then
+            echo "ERROR: Main iOS Info.plist not found"
+            find src-tauri/gen/apple -name "Info.plist" || true
+            exit 1
+          fi
+          echo "Patching Info.plist: $PLIST"
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsArbitraryLoads true" "$PLIST" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsLocalNetworking true" "$PLIST" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$PLIST"
+
+      - name: Build unsigned iOS app
+        shell: bash
+        run: |
+          PROJ=$(find src-tauri/gen/apple -maxdepth 2 -name "*.xcodeproj" | head -n 1)
+          if [ -z "$PROJ" ]; then
+            echo "ERROR: No .xcodeproj found"
+            exit 1
+          fi
+          SCHEME=$(xcodebuild -project "$PROJ" -list -json | node -e '
+            const fs = require("fs");
+            const data = JSON.parse(fs.readFileSync(0, "utf8"));
+            const schemes = (data.project && data.project.schemes) || [];
+            const pick = schemes.find(s => s === "hongguo_iOS") || schemes[0] || "";
+            console.log(pick);
+          ')
+          if [ -z "$SCHEME" ]; then
+            echo "ERROR: No Xcode scheme found"
+            exit 1
+          fi
+          echo "Building project=$PROJ scheme=$SCHEME (unsigned)"
+          xcodebuild \
+            -project "$PROJ" \
+            -scheme "$SCHEME" \
+            -configuration release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath src-tauri/gen/apple/build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package unsigned IPA
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER=$(node -p "require('./package.json').version")
+          fi
+          APP_PATH=$(find src-tauri/gen/apple/build/DerivedData -maxdepth 6 -name "*.app" -path "*Release-iphoneos*" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: Built .app not found"
+            find src-tauri/gen/apple/build/DerivedData -maxdepth 6 -name "*.app" || true
+            exit 1
+          fi
+          echo "Packaging unsigned IPA from: $APP_PATH"
+          rm -rf dist-mobile/Payload
+          mkdir -p dist-mobile/Payload
+          cp -R "$APP_PATH" dist-mobile/Payload/
+          (cd dist-mobile && zip -r -y "hongguo_${VER}_ios-unsigned.ipa" Payload)
+          rm -rf dist-mobile/Payload
+          ls -lh "dist-mobile/hongguo_${VER}_ios-unsigned.ipa"
+
+      - name: Upload unsigned iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned-ipa
+          path: dist-mobile/*.ipa
+          if-no-files-found: error
+
+  publish-mobile:
+    needs: [build-tauri, build-android, build-ios]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: release-assets
+
+      - name: Download unsigned iOS IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-unsigned-ipa
+          path: release-assets
+
+      - name: Upload mobile packages to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -lh release-assets
+          gh release upload "${{ github.ref_name }}" release-assets/* --clobber
