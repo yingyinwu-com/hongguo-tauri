@@ -529,7 +529,7 @@ export default function PlayerModal({
           )}
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/70 via-black/35 to-black/80" />
 
-          <div className="relative z-10 flex h-12 shrink-0 flex-nowrap items-center justify-between gap-3 border-b border-white/10 bg-black/50 px-4 text-white backdrop-blur-md">
+          <div className="relative z-40 flex h-12 shrink-0 flex-nowrap items-center justify-between gap-3 border-b border-white/10 bg-black/75 px-4 text-white">
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <h3 className="truncate text-sm font-medium">
                 {detail?.series_title || drama.series_title}
@@ -659,7 +659,7 @@ export default function PlayerModal({
                 </span>
               </div>
             ) : error ? (
-              <div className="relative z-10 flex max-w-md flex-col items-center gap-3 rounded-2xl border border-white/10 bg-black/55 px-6 py-6 text-center backdrop-blur-md">
+              <div className="relative z-10 flex max-w-md flex-col items-center gap-3 rounded-2xl border border-white/10 bg-zinc-950/90 px-6 py-6 text-center">
                 <AlertCircle className="h-7 w-7 text-red-400" />
                 <p className="text-sm text-red-300">{error}</p>
                 <p className="text-[11px] leading-relaxed text-white/60">
@@ -749,7 +749,7 @@ export default function PlayerModal({
                 />
                 {/* HEVC 缺少系统解码器时的精致引导卡片 */}
                 {hevcNeedTranscode && (
-                  <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/80 p-6 backdrop-blur-sm">
+                  <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/85 p-6">
                     <div className="flex w-full max-w-sm flex-col gap-3 rounded-lg border border-white/10 bg-zinc-900/95 p-5 text-white shadow-2xl">
                       <div className="flex items-start gap-2.5">
                         <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-amber-500/15 text-amber-400">
@@ -845,7 +845,7 @@ export default function PlayerModal({
             ) : null}
           </div>
 
-          <div className="relative z-10 hidden items-center justify-between border-t border-white/10 bg-black/45 px-4 py-1.5 text-[10px] text-white/50 backdrop-blur-md sm:flex">
+          <div className="relative z-10 hidden items-center justify-between border-t border-white/10 bg-black/70 px-4 py-1.5 text-[10px] text-white/55 sm:flex">
             <span>快捷键：空格 播放/暂停 · ←/→ 快退快进 · ↑/↓ 音量 · S/D 倍速 · F 全屏</span>
             <span className="tabular-nums">{filteredDanmaku.length > 0 ? `已载入 ${filteredDanmaku.length} 条弹幕` : '暂无弹幕'}</span>
           </div>

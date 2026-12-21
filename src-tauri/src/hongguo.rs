@@ -109,18 +109,7 @@ pub struct PlayUrlResponse {
 }
 
 fn normalize_cover_url(raw: &str) -> String {
-    let cleaned = raw
-        .replace("\\u002F", "/")
-        .replace("\\/", "/")
-        .replace("\\u0026", "&")
-        .replace("&amp;", "&");
-    if cleaned.starts_with("//") {
-        format!("https:{cleaned}")
-    } else if cleaned.starts_with("http://") || cleaned.starts_with("https://") {
-        cleaned
-    } else {
-        String::new()
-    }
+    crate::account::clean_cover(raw)
 }
 
 fn decode_html_entities(input: &str) -> String {

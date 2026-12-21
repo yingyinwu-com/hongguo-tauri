@@ -111,13 +111,16 @@ function scoreItem(item, profile, seed = 0) {
     score -= 10;
   }
 
-  // 轻量确定性洗牌，让“换一批”产生新鲜组合
-  const s = `${item.series_id}:${seed}`;
-  let h = 0;
+  // 强混淆哈希（避免仅改 seed 末位导致评分几乎不变）
+  const s = `${seed}:${item.series_id}:${seed * 2654435761}`;
+  let h = 2166136261;
   for (let i = 0; i < s.length; i += 1) {
-    h = (h * 33 + s.charCodeAt(i)) % 997;
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-  score += (h / 997) * 16;
+  const jitter = ((h >>> 0) % 1000) / 1000;
+  // 首次加载（seed === 0）优先按偏好与热度排序；点击“换一批”后加大随机扰动以保证明显换新
+  score += jitter * (seed === 0 ? 12 : 42);
 
   const matchPct = Math.min(99, Math.max(70, Math.round(74 + Math.min(score, 80) * 0.3)));
   return { ...item, _score: score, _matchPct: matchPct, _reason: reason };
@@ -248,8 +251,16 @@ export default function RecommendPage({
 
   const dailyPicks = useMemo(() => {
     const fresh = scoredPool.filter((it) => !boardTopIds.has(String(it.series_id)));
-    return (fresh.length >= 6 ? fresh : scoredPool).slice(0, 8);
-  }, [scoredPool, boardTopIds]);
+    const base = fresh.length >= 6 ? fresh : scoredPool;
+    const batchSize = 8;
+    if (base.length <= batchSize) return base;
+    const offset = (seed * batchSize) % base.length;
+    const picked = [];
+    for (let i = 0; i < batchSize; i += 1) {
+      picked.push(base[(offset + i) % base.length]);
+    }
+    return picked;
+  }, [scoredPool, boardTopIds, seed]);
 
   // 按题材自动编组横向精选货架
   const themeShelves = useMemo(() => {
@@ -344,9 +355,9 @@ export default function RecommendPage({
           <button
             type="button"
             onClick={() => setSeed((s) => s + 1)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-background/60 px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-background/60 px-3 text-xs font-medium text-foreground transition-all hover:bg-secondary active:scale-95"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className="h-3.5 w-3.5 transition-transform duration-300" style={{ transform: `rotate(${seed * 180}deg)` }} />
             换一批
           </button>
           <button

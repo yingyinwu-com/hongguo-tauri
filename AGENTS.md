@@ -1,7 +1,7 @@
 # 项目 AI 协作规则（hongguo-tauri）
 
 ## 发版与本地便携版规则
-- **每次正式更新版本时，必须同步更新本地便携版**：升级 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`latest.json` 并发布新版本（`v*` tag）时，在本地执行 `npm run tauri:build`（`tauri build --no-bundle`），将 `src-tauri/target/release/hongguo.exe` 更新至当前最新版本并汇报文件体积与编译结果。
+- **每次修改代码后或正式更新版本时，必须同步更新本地便携版**：完成功能修改/修复，或升级 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`latest.json` 并发布新版本（`v*` tag）时，直接在本地执行 `npm run tauri:build`（`tauri build --no-bundle`），将 `src-tauri/target/release/hongguo.exe` 更新至最新并汇报文件体积与编译结果。
 - 若存在正在运行的 `hongguo.exe` 导致覆盖失败，先提示或结束进程后再重新构建。
 
 ## GitHub 认证与自动化规则

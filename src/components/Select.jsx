@@ -61,12 +61,12 @@ export default function Select({
 
       {open && (
         <div
-          className={`absolute top-full z-50 mt-1.5 max-h-60 min-w-full overflow-y-auto rounded-xl border p-1 shadow-2xl backdrop-blur-xl animate-page-in ${
+          className={`absolute top-full z-50 mt-1.5 max-h-60 min-w-full overflow-y-auto rounded-xl border p-1 shadow-2xl animate-page-in ${
             align === 'right' ? 'right-0' : 'left-0'
           } ${
             isDark
               ? 'border-white/15 bg-zinc-900/95 text-zinc-100 shadow-black/70'
-              : 'border-border/80 bg-card/95 text-foreground shadow-black/25'
+              : 'border-border/80 bg-card/95 text-foreground shadow-black/25 backdrop-blur-xl'
           } ${menuClassName}`}
         >
           {options.map((opt) => {

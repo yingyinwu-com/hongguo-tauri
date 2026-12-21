@@ -1,13 +1,13 @@
 {
-  "version": "0.2.7",
-  "published_at": "2026-12-22T03:24:00+08:00",
-  "notes": "1. 修复 iOS 与 Android 顶栏/底栏随内容滚动回弹未固定的问题，锁定视口与安全区留白；\n2. 修复桌面端顶部栏上内边距被安全区样式覆盖的问题，并优化移动端底部导航胶囊高亮与触控反馈；\n3. 修复云端观看记录同步时已删除剧集可能被播放进度接口复活的问题，并加强软删除字段过滤；\n4. 统一过滤本地收藏与观看记录中的全 0 异常剧集 ID；\n5. 修复前端设置页版本号兜底硬编码滞后的问题，改为直接读取 package.json。",
-  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.7",
-  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.7/hongguo_0.2.7_win-x64.exe",
+  "version": "0.2.8",
+  "published_at": "2026-12-22T04:10:00+08:00",
+  "notes": "1. 修复红果搜索结果缩略图无法显示的问题（自动将字节 CDN .heic/.heif 转为 .webp，并新增破图占位容错）；\n2. 修复播放器倍速下拉菜单被视频/弹幕层遮挡的问题；\n3. 移除播放器与沉浸刷剧视频层上方的 backdrop-blur，消除 Windows 自动 HDR / RTX Video HDR 亮度闪烁并降低移动端 GPU 开销；\n4. 搜索结果分源徽章支持一键本地筛选，最近搜索新增清空按钮，优化首页封面加载速度；\n5. Android 设备指纹池从 6 个扩充至 26 个主流机型，提升风控切换恢复成功率；\n6. 沉浸刷剧改为随机剧库混排打散（不再按排行榜顺序），并修复热播推荐「换一批」无效的问题。",
+  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.8",
+  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.8/hongguo_0.2.8_win-x64.exe",
   "windows_mirrors": [
-    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.7/hongguo_0.2.7_win-x64.exe",
-    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.7/hongguo_0.2.7_win-x64.exe",
-    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.7/hongguo_0.2.7_win-x64.exe"
+    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.8/hongguo_0.2.8_win-x64.exe",
+    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.8/hongguo_0.2.8_win-x64.exe",
+    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.8/hongguo_0.2.8_win-x64.exe"
   ],
   "windows_sha256": ""
 }

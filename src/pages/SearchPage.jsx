@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
-import { Search, Loader2, AlertCircle, CheckCircle2, Flame, TrendingUp, Play } from 'lucide-react';
-import { browseCatalog, searchAllSources, searchDramas, SOURCES } from '../lib/api';
-import { getSearchHistory, pushSearchHistory } from '../lib/storage';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Search, Loader2, AlertCircle, CheckCircle2, Flame, TrendingUp, Play, Trash2 } from 'lucide-react';
+import { browseCatalog, inferDramaSource, searchAllSources, searchDramas, SOURCES } from '../lib/api';
+import { clearSearchHistory, getSearchHistory, pushSearchHistory } from '../lib/storage';
 import DramaCard from '../components/DramaCard.jsx';
 
 const SEARCH_TABS = [{ id: 'all', label: '全源并发' }, ...SOURCES];
@@ -18,6 +18,7 @@ export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorit
   const [history, setHistory] = useState(() => getSearchHistory());
   const [results, setResults] = useState([]);
   const [sourceStatus, setSourceStatus] = useState([]);
+  const [activeSourceFilter, setActiveSourceFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [cursor, setCursor] = useState(null);
@@ -60,6 +61,7 @@ export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorit
     setHasMore(false);
     setCursor(null);
     setSourceStatus([]);
+    setActiveSourceFilter('all');
     setPage(1);
     setHistory(pushSearchHistory(kw));
     try {
@@ -113,6 +115,11 @@ export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorit
       runSearch(activeKeyword, tabId);
     }
   };
+
+  const visibleResults = useMemo(() => {
+    if (activeSourceFilter === 'all') return results;
+    return results.filter((item) => inferDramaSource(item) === activeSourceFilter);
+  }, [results, activeSourceFilter]);
 
   const onSubmit = (e) => {
     e.preventDefault();
@@ -193,26 +200,53 @@ export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorit
                 {item}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => setHistory(clearSearchHistory())}
+              className="ml-1 inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-red-400"
+              title="清空搜索历史"
+            >
+              <Trash2 className="h-3 w-3" />
+              清空
+            </button>
           </div>
         )}
       </div>
 
       {sourceStatus.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {sourceStatus.map((s) => (
-            <span
-              key={s.source}
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] ${
-                s.ok
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
-                  : 'border-amber-500/30 bg-amber-500/10 text-amber-500'
-              }`}
-              title={s.error || ''}
+        <div className="flex flex-wrap items-center gap-2">
+          {sourceStatus.map((s) => {
+            const active = activeSourceFilter === s.source;
+            const clickable = s.ok && s.count > 0;
+            return (
+              <button
+                key={s.source}
+                type="button"
+                disabled={!clickable}
+                onClick={() => clickable && setActiveSourceFilter(active ? 'all' : s.source)}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] transition-all ${
+                  !s.ok
+                    ? 'cursor-default border-amber-500/30 bg-amber-500/10 text-amber-500'
+                    : active
+                    ? 'border-primary bg-primary text-primary-foreground shadow-sm'
+                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500 hover:border-emerald-500/60 hover:bg-emerald-500/15'
+                } ${!clickable && s.ok ? 'opacity-60 cursor-default' : ''}`}
+                title={s.error || (clickable ? (active ? '点击恢复全部片源' : `仅查看${s.label}结果`) : '')}
+              >
+                {s.ok ? <CheckCircle2 className="h-3 w-3" /> : <AlertCircle className="h-3 w-3" />}
+                {s.label}：{s.ok ? `${s.count} 条` : '暂不可用'}
+              </button>
+            );
+          })}
+          {activeSourceFilter !== 'all' && (
+            <button
+              type="button"
+              onClick={() => setActiveSourceFilter('all')}
+              className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
             >
-              {s.ok ? <CheckCircle2 className="h-3 w-3" /> : <AlertCircle className="h-3 w-3" />}
-              {s.label}：{s.ok ? `${s.count} 条` : '暂不可用'}
-            </span>
-          ))}
+              显示全部（{results.length}）
+            </button>
+          )}
         </div>
       )}
 
@@ -228,10 +262,10 @@ export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorit
           <Loader2 className="mr-2 h-5 w-5 animate-spin text-primary" />
           {sourceTab === 'all' ? '正在并发检索多个来源...' : '正在搜索...'}
         </div>
-      ) : results.length > 0 ? (
+      ) : visibleResults.length > 0 ? (
         <>
           <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-            {results.map((item) => (
+            {visibleResults.map((item) => (
               <DramaCard
                 key={item.series_id}
                 drama={item}

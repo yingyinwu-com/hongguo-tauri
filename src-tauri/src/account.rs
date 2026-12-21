@@ -283,28 +283,34 @@ fn clean_text(raw: &str) -> String {
         .join(" ")
 }
 
-fn clean_cover(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+pub(crate) fn clean_cover(raw: &str) -> String {
+    let cleaned = raw
+        .trim()
+        .replace("\\u002F", "/")
+        .replace("\\/", "/")
+        .replace("\\u0026", "&")
+        .replace("&amp;", "&");
+    if cleaned.is_empty() {
         return String::new();
     }
-    let url = if trimmed.starts_with("//") {
-        format!("https:{trimmed}")
-    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.to_string()
+    let url = if cleaned.starts_with("//") {
+        format!("https:{cleaned}")
+    } else if cleaned.starts_with("http://") || cleaned.starts_with("https://") {
+        cleaned
     } else {
         return String::new();
     };
     if let Ok(parsed) = url::Url::parse(&url) {
         let path = parsed.path();
-        if path.to_ascii_lowercase().ends_with(".heic") {
-            if parsed
-                .host_str()
-                .map(|h| h.to_ascii_lowercase().ends_with("-reading-sign.fqnovelpic.com"))
-                .unwrap_or(false)
-            {
-                let src = path.split("~tplv-").next().unwrap_or(path);
+        let lower_path = path.to_ascii_lowercase();
+        if lower_path.ends_with(".heic") || lower_path.ends_with(".heif") {
+            let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+            let src = path.split("~tplv-").next().unwrap_or(path);
+            if host.ends_with("-reading-sign.fqnovelpic.com") || host.ends_with("fqnovelpic.com") {
                 return format!("https://p3-novel.byteimg.com{src}~tplv-shrink:320:0.webp");
+            }
+            if host.ends_with("byteimg.com") || host.ends_with("ibytedtos.com") {
+                return format!("https://{host}{src}~tplv-shrink:320:0.webp");
             }
             return String::new();
         }

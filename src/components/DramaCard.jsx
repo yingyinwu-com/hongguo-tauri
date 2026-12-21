@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Heart, Play, Flame, Copy } from 'lucide-react';
 import { inferDramaSource, SOURCE_NAME_MAP } from '../lib/api';
 import ContextMenu from './ContextMenu.jsx';
@@ -19,6 +19,11 @@ export default function DramaCard({
 }) {
   const source = inferDramaSource(drama);
   const [menu, setMenu] = useState(null);
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [drama.cover]);
 
   return (
     <>
@@ -33,13 +38,15 @@ export default function DramaCard({
       >
         {/* 无框悬浮海报主体 */}
         <div className="relative aspect-[3/4] w-full overflow-hidden rounded-xl bg-muted ring-1 ring-border/70 shadow-sm transition-all duration-300 ease-out group-hover:-translate-y-1 group-hover:shadow-xl group-hover:shadow-black/25 group-hover:ring-primary/50">
-          {drama.cover ? (
+          {drama.cover && !imgError ? (
             <img
               src={drama.cover}
               alt={drama.series_title}
               loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
-              className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.06]"
+              onError={() => setImgError(true)}
+              className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.06]"
             />
           ) : (
             <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-muted to-secondary text-xs text-muted-foreground">
