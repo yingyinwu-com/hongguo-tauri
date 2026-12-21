@@ -326,4 +326,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -lh release-assets
-          gh release upload "${{ github.ref_name }}" release-assets/* --clobber
+          gh release upload "${{ github.ref_name }}" release-assets/* --repo "${{ github.repository }}" --clobber
