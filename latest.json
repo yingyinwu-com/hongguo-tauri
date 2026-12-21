@@ -1,13 +1,13 @@
 {
-  "version": "0.2.5",
-  "published_at": "2026-12-22T02:08:00Z",
-  "notes": "1. 播放起播更快，切集与重开剧集响应更流畅；\n2. 沉浸刷剧体验升级，看剧过程更顺滑、切换下一部更干脆；\n3. 热播推荐切页秒开，浏览榜单更省等待；\n4. 修复红果账号登录后昵称与头像显示不准确的问题，并优化头像加载异常时的兜底显示；\n5. 精简设置页版本更新提示，界面更清爽直观。",
-  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.5",
-  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.5/hongguo_0.2.5_win-x64.exe",
+  "version": "0.2.6",
+  "published_at": "2026-12-22T02:30:00Z",
+  "notes": "1. 新增 Android（ARM64 APK）与 iOS（无签名 IPA）双端构建支持；\n2. 适配手机竖屏布局、刘海屏与底部手势条安全区，新增移动端底部导航栏；\n3. 优化播放器与沉浸刷剧在手机端的显示与操作体验；\n4. 完善移动端沙盒存储与本地流媒体服务初始化。",
+  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.6",
+  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.6/hongguo_0.2.6_win-x64.exe",
   "windows_mirrors": [
-    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.5/hongguo_0.2.5_win-x64.exe",
-    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.5/hongguo_0.2.5_win-x64.exe",
-    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.5/hongguo_0.2.5_win-x64.exe"
+    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.6/hongguo_0.2.6_win-x64.exe",
+    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.6/hongguo_0.2.6_win-x64.exe",
+    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.6/hongguo_0.2.6_win-x64.exe"
   ],
   "windows_sha256": ""
 }
