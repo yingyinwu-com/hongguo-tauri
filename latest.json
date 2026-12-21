@@ -1,13 +1,13 @@
 {
-  "version": "0.2.2",
-  "published_at": "2026-12-21T08:50:00Z",
-  "notes": "1. 统一项目与全平台安装包命名为 hongguo_<版本>；2. 发现热播聚焦红果榜单，搜索保留红果/西饭/河马全源并发，刷新与红果登录移至顶部搜索栏后；3. 优化播放器单行顶栏与观影视口比例；4. 修复设置页默认下载清晰度卡片排版；5. 优先从红果用户主页接口拉取真实昵称与头像；6. 新增发行更新记录与按平台分类的下载链接表格。",
-  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.2",
-  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.2/hongguo_0.2.2_win-x64.exe",
+  "version": "0.2.3",
+  "published_at": "2026-12-21T10:24:00Z",
+  "notes": "1. 新增「热播推荐」页面：三榜风向标（真人飙升/漫剧人气/AI 剧黑马）、避开前五的双列严选片单、按题材横向货架与本机口味契合度排序，支持隐藏已看与换一批；2. 新增「沉浸刷剧」页面：支持多片流切换、后台预取下一部首集秒切、播完连播下集/刷下剧双模式、滚轮与快捷键切剧、分时弹幕、选集/评论抽屉及转入完整播放器；3. 侧边栏新增「收起菜单/展开菜单」，折叠为紧凑图标栏，状态本地持久化。",
+  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.3",
+  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.3/hongguo_0.2.3_win-x64.exe",
   "windows_mirrors": [
-    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.2/hongguo_0.2.2_win-x64.exe",
-    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.2/hongguo_0.2.2_win-x64.exe",
-    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.2/hongguo_0.2.2_win-x64.exe"
+    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.3/hongguo_0.2.3_win-x64.exe",
+    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.3/hongguo_0.2.3_win-x64.exe",
+    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.3/hongguo_0.2.3_win-x64.exe"
   ],
   "windows_sha256": ""
 }

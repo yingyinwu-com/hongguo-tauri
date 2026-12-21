@@ -263,8 +263,8 @@ export function runPlaybackDiagnostics() {
 export function checkForUpdates() {
   if (isTauri()) return tauriInvoke('check_for_updates');
   return Promise.resolve({
-    current_version: '0.2.2',
-    latest_version: '0.2.2',
+    current_version: '0.2.3',
+    latest_version: '0.2.3',
     has_update: false,
     release_notes: '',
     published_at: '',

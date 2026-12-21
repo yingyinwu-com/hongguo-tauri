@@ -270,7 +270,7 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
               版本与热更新
             </h3>
             <p className="mt-1 text-xs text-muted-foreground">
-              当前版本：v{updateInfo?.current_version || '0.2.2'}
+              当前版本：v{updateInfo?.current_version || '0.2.3'}
               {updateInfo?.hit_source ? ` · 检测节点：${updateInfo.hit_source}（${updateInfo.latency_ms}ms）` : ''}
             </p>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
