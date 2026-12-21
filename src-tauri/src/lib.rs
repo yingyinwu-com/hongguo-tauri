@@ -70,9 +70,10 @@ async fn get_play_url(series_id: String, vid: String) -> Result<PlayUrlResponse,
     } else if vid.starts_with("hema:") || series_id.starts_with("hema:") {
         multi_source::get_hema_play_url(&vid).await?
     } else {
-        match hongguo::fetch_play_url(&series_id, &vid).await {
+        // 优先走 App 端直连取链，避免网页端受限或超时拖慢首帧；失败再回退网页端
+        match app_playback::fetch_app_play_url(&vid).await {
             Ok(res) => res,
-            Err(_) => app_playback::fetch_app_play_url(&vid).await?,
+            Err(_) => hongguo::fetch_play_url(&series_id, &vid).await?,
         }
     };
     app_playback::prepare_playable_response(raw).await

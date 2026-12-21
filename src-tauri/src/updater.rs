@@ -11,9 +11,6 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 const REPO_SLUG: &str = "yingyinwu-com/hongguo-tauri";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -525,7 +522,7 @@ pub async fn start_hot_update() -> Result<HotUpdateState, String> {
                 target_version: target_ver,
                 staged_path: ready_path.to_string_lossy().to_string(),
                 hit_mirror: mirror_label,
-                message: "更新包已下载并校验完成，点击立即重启安装".to_string(),
+                message: "更新包已下载并校验完成，点击打开所在文件夹覆盖原程序".to_string(),
                 error: String::new(),
             };
             return;
@@ -541,55 +538,13 @@ pub async fn start_hot_update() -> Result<HotUpdateState, String> {
     Ok(initial)
 }
 
-#[cfg(target_os = "windows")]
-fn build_windows_replace_script() -> &'static str {
-    concat!(
-        "$ErrorActionPreference = 'Stop'\r\n",
-        "$oldPid = [int]$env:HG_OLD_PID\r\n",
-        "$target = $env:HG_TARGET_EXE\r\n",
-        "$staged = $env:HG_STAGED_EXE\r\n",
-        "$backup = $env:HG_BACKUP_EXE\r\n",
-        "$scriptSelf = $MyInvocation.MyCommand.Path\r\n",
-        "try {\r\n",
-        "  for ($i = 0; $i -lt 150; $i++) {\r\n",
-        "    if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }\r\n",
-        "    Start-Sleep -Milliseconds 200\r\n",
-        "  }\r\n",
-        "  if (Get-Process -Id $oldPid -ErrorAction SilentlyContinue) { exit 1 }\r\n",
-        "  if (-not (Test-Path -LiteralPath $staged)) { exit 1 }\r\n",
-        "  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }\r\n",
-        "  $moved = $false\r\n",
-        "  try {\r\n",
-        "    if (Test-Path -LiteralPath $target) {\r\n",
-        "      Move-Item -LiteralPath $target -Destination $backup -Force\r\n",
-        "      $moved = $true\r\n",
-        "    }\r\n",
-        "    Move-Item -LiteralPath $staged -Destination $target -Force\r\n",
-        "  } catch {\r\n",
-        "    if ($moved -and (Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $target)) {\r\n",
-        "      try { Move-Item -LiteralPath $backup -Destination $target -Force } catch {}\r\n",
-        "    }\r\n",
-        "    exit 1\r\n",
-        "  }\r\n",
-        "  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }\r\n",
-        "  Start-Process -FilePath $target\r\n",
-        "} finally {\r\n",
-        "  if ($scriptSelf -and (Test-Path -LiteralPath $scriptSelf)) {\r\n",
-        "    Remove-Item -LiteralPath $scriptSelf -Force -ErrorAction SilentlyContinue\r\n",
-        "  }\r\n",
-        "}\r\n",
-    )
-}
-
-pub async fn apply_hot_update_and_restart(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn apply_hot_update_and_restart(_app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = app;
-        Err("当前平台不支持自动替换重启".to_string())
+        Err("当前平台暂不支持直接替换，请从 Releases 页面下载最新安装包".to_string())
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
         let st = hot_state().lock().await.clone();
         if st.status != "ready" || st.staged_path.is_empty() {
             return Err("尚未准备好更新包".to_string());
@@ -598,31 +553,11 @@ pub async fn apply_hot_update_and_restart(app: tauri::AppHandle) -> Result<(), S
         if !staged.exists() {
             return Err("更新临时文件已丢失，请重新下载".to_string());
         }
-        let target = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
-        let backup = target.with_extension("old.exe");
-        let script_path = std::env::temp_dir().join(format!("hongguo-apply-{}.ps1", std::process::id()));
-        std::fs::write(&script_path, build_windows_replace_script())
-            .map_err(|e| format!("写入更新脚本失败: {e}"))?;
-
-        std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-WindowStyle",
-                "Hidden",
-                "-File",
-                &script_path.to_string_lossy(),
-            ])
-            .env("HG_OLD_PID", std::process::id().to_string())
-            .env("HG_TARGET_EXE", target.to_string_lossy().to_string())
-            .env("HG_STAGED_EXE", staged.to_string_lossy().to_string())
-            .env("HG_BACKUP_EXE", backup.to_string_lossy().to_string())
-            .creation_flags(CREATE_NO_WINDOW)
+        // 安全方式：直接打开新版本所在目录并选中文件，避免无签名程序通过隐藏 PowerShell 自替换触发杀软误报
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", staged.to_string_lossy()))
             .spawn()
-            .map_err(|e| format!("启动更新替换进程失败: {e}"))?;
-
-        app.exit(0);
+            .map_err(|e| format!("打开更新包目录失败: {e}"))?;
         Ok(())
     }
 }

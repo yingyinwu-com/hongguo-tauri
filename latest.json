@@ -1,13 +1,13 @@
 {
-  "version": "0.2.3",
-  "published_at": "2026-12-21T10:24:00Z",
-  "notes": "1. 新增「热播推荐」页面：三榜风向标（真人飙升/漫剧人气/AI 剧黑马）、避开前五的双列严选片单、按题材横向货架与本机口味契合度排序，支持隐藏已看与换一批；2. 新增「沉浸刷剧」页面：支持多片流切换、后台预取下一部首集秒切、播完连播下集/刷下剧双模式、滚轮与快捷键切剧、分时弹幕、选集/评论抽屉及转入完整播放器；3. 侧边栏新增「收起菜单/展开菜单」，折叠为紧凑图标栏，状态本地持久化。",
-  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.3",
-  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.3/hongguo_0.2.3_win-x64.exe",
+  "version": "0.2.4",
+  "published_at": "2026-12-22T01:38:00Z",
+  "notes": "1. 优化播放取链速度：红果片源优先直连 App 通道取源，失败后再回退网页端，大幅缩短等待与首帧起播时间；2. 优化沉浸刷剧流畅度：后台预取改为仅预加载下一部剧集目录，不再抢占当前播放带宽；3. 精简并优化更新与系统调用链路（打开链接与组件解压更轻量稳健）；4. 补全 Windows 安装包元信息，本地打包默认仅输出便携版 EXE。",
+  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.4",
+  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.4/hongguo_0.2.4_win-x64.exe",
   "windows_mirrors": [
-    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.3/hongguo_0.2.3_win-x64.exe",
-    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.3/hongguo_0.2.3_win-x64.exe",
-    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.3/hongguo_0.2.3_win-x64.exe"
+    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.4/hongguo_0.2.4_win-x64.exe",
+    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.4/hongguo_0.2.4_win-x64.exe",
+    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.4/hongguo_0.2.4_win-x64.exe"
   ],
   "windows_sha256": ""
 }

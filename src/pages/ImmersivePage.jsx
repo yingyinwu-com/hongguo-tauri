@@ -174,19 +174,15 @@ export default function ImmersivePage({
     return res;
   }, []);
 
-  // 静默预取下一部剧第 1 集，实现丝滑秒切
+  // 仅预取下一部剧的详情（集数列表），避免后台提前下载整集加密片源抢占当前播放带宽
   const prefetchDrama = useCallback(async (drama) => {
     if (!drama?.series_id) return;
     try {
-      const d = await fetchDetailCached(drama.series_id);
-      const firstEp = d?.episodes?.[0];
-      if (firstEp?.vid) {
-        await fetchPlayUrlCached(drama.series_id, firstEp.vid);
-      }
+      await fetchDetailCached(drama.series_id);
     } catch {
       // 预取失败静默忽略
     }
-  }, [fetchDetailCached, fetchPlayUrlCached]);
+  }, [fetchDetailCached]);
 
   const loadEpisodePlay = useCallback(async (seriesId, ep, seq) => {
     setCurrentEp(ep);

@@ -270,7 +270,7 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
               版本与热更新
             </h3>
             <p className="mt-1 text-xs text-muted-foreground">
-              当前版本：v{updateInfo?.current_version || '0.2.3'}
+              当前版本：v{updateInfo?.current_version || '0.2.4'}
               {updateInfo?.hit_source ? ` · 检测节点：${updateInfo.hit_source}（${updateInfo.latency_ms}ms）` : ''}
             </p>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
@@ -304,8 +304,8 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
                 onClick={handleApplyUpdate}
                 className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-medium text-white hover:opacity-90"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                立即重启安装
+                <FolderCog className="h-3.5 w-3.5" />
+                打开更新包目录
               </button>
             )}
           </div>

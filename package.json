@@ -1,7 +1,7 @@
 {
   "name": "hongguo",
   "private": true,
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "红果短剧极速桌面版",
   "type": "module",
   "scripts": {
@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build --no-bundle",
+    "tauri:build:all": "tauri build"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.1.1",

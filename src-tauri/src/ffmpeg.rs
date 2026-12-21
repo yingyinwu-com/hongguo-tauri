@@ -368,16 +368,19 @@ pub async fn start_ffmpeg_download() -> FfmpegDownloadState {
             if tmp_extract.exists() {
                 let _ = tokio::fs::remove_dir_all(&tmp_extract).await;
             }
-            let zip_escaped = tmp_zip.to_string_lossy().replace('\'', "''");
-            let ext_escaped = tmp_extract.to_string_lossy().replace('\'', "''");
-            let ps_script = format!(
-                "Expand-Archive -Path '{zip_escaped}' -DestinationPath '{ext_escaped}' -Force"
-            );
-            let output = hidden_cmd("powershell.exe")
-                .args(["-NoProfile", "-Command", &ps_script])
+            tokio::fs::create_dir_all(&tmp_extract)
+                .await
+                .map_err(|e| format!("创建临时解压目录失败: {e}"))?;
+            let output = hidden_cmd("tar.exe")
+                .args([
+                    "-xf",
+                    &tmp_zip.to_string_lossy(),
+                    "-C",
+                    &tmp_extract.to_string_lossy(),
+                ])
                 .output()
                 .await
-                .map_err(|e| format!("调用解压命令失败: {e}"))?;
+                .map_err(|e| format!("调用系统解压命令失败: {e}"))?;
             if !output.status.success() {
                 return Err(format!(
                     "解压失败: {}",
@@ -630,10 +633,8 @@ pub fn open_external_url(raw_url: String) -> Result<(), String> {
     let url_str = parsed.as_str();
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url_str])
-            .creation_flags(CREATE_NO_WINDOW)
+        std::process::Command::new("explorer.exe")
+            .arg(url_str)
             .spawn()
             .map_err(|e| format!("无法打开浏览器: {e}"))?;
         Ok(())
