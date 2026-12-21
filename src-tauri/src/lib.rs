@@ -17,6 +17,24 @@ use ffmpeg::{
     MergeResponse, TranscodeResponse,
 };
 use hongguo::{BrowseResponse, PlayUrlResponse, SearchResponse, SeriesDetailResponse};
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
+
+const DETAIL_CACHE_TTL: Duration = Duration::from_secs(300); // 5 分钟
+const PLAY_URL_CACHE_TTL: Duration = Duration::from_secs(120); // 2 分钟
+const MAX_CACHE_ENTRIES: usize = 120;
+
+fn detail_cache() -> &'static Mutex<HashMap<String, (Instant, SeriesDetailResponse)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, SeriesDetailResponse)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn play_url_cache() -> &'static Mutex<HashMap<String, (Instant, PlayUrlResponse)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, PlayUrlResponse)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 #[tauri::command]
 async fn browse_catalog(
@@ -51,20 +69,47 @@ async fn search_dramas(
 
 #[tauri::command]
 async fn get_series_detail(series_id: String) -> Result<SeriesDetailResponse, String> {
-    if series_id.starts_with("xifan:") {
-        return multi_source::get_xifan_detail(&series_id).await;
+    if let Some((ts, cached)) = detail_cache().lock().await.get(&series_id).cloned() {
+        if ts.elapsed() < DETAIL_CACHE_TTL {
+            return Ok(cached);
+        }
     }
-    if series_id.starts_with("hema:") {
-        return multi_source::get_hema_detail(&series_id).await;
+    let result = if series_id.starts_with("xifan:") {
+        multi_source::get_xifan_detail(&series_id).await
+    } else if series_id.starts_with("hema:") {
+        multi_source::get_hema_detail(&series_id).await
+    } else {
+        match app_playback::fetch_app_episode_list(&series_id).await {
+            Ok(detail) => Ok(detail),
+            Err(_) => hongguo::fetch_series_detail(&series_id).await,
+        }
+    }?;
+    {
+        let mut cache = detail_cache().lock().await;
+        if cache.len() >= MAX_CACHE_ENTRIES {
+            cache.retain(|_, (t, _)| t.elapsed() < DETAIL_CACHE_TTL);
+            if cache.len() >= MAX_CACHE_ENTRIES {
+                cache.clear();
+            }
+        }
+        cache.insert(series_id, (Instant::now(), result.clone()));
     }
-    match app_playback::fetch_app_episode_list(&series_id).await {
-        Ok(detail) => Ok(detail),
-        Err(_) => hongguo::fetch_series_detail(&series_id).await,
-    }
+    Ok(result)
 }
 
 #[tauri::command]
 async fn get_play_url(series_id: String, vid: String) -> Result<PlayUrlResponse, String> {
+    let cache_key = format!("{series_id}:{vid}");
+    if let Some((ts, cached)) = play_url_cache().lock().await.get(&cache_key).cloned() {
+        let local_ok = cached
+            .local_path
+            .as_deref()
+            .map(|p| std::path::Path::new(p).exists())
+            .unwrap_or(true);
+        if ts.elapsed() < PLAY_URL_CACHE_TTL && local_ok && !cached.has_spade_a {
+            return Ok(cached);
+        }
+    }
     let raw = if vid.starts_with("xifan:") || series_id.starts_with("xifan:") {
         multi_source::get_xifan_play_url(&vid).await?
     } else if vid.starts_with("hema:") || series_id.starts_with("hema:") {
@@ -76,7 +121,18 @@ async fn get_play_url(series_id: String, vid: String) -> Result<PlayUrlResponse,
             Err(_) => hongguo::fetch_play_url(&series_id, &vid).await?,
         }
     };
-    app_playback::prepare_playable_response(raw).await
+    let prepared = app_playback::prepare_playable_response(raw).await?;
+    if !prepared.has_spade_a {
+        let mut cache = play_url_cache().lock().await;
+        if cache.len() >= MAX_CACHE_ENTRIES {
+            cache.retain(|_, (t, _)| t.elapsed() < PLAY_URL_CACHE_TTL);
+            if cache.len() >= MAX_CACHE_ENTRIES {
+                cache.clear();
+            }
+        }
+        cache.insert(cache_key, (Instant::now(), prepared.clone()));
+    }
+    Ok(prepared)
 }
 
 #[tauri::command]

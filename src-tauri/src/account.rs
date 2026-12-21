@@ -489,18 +489,55 @@ async fn follow_web_redirect(initial: &str, jar: &mut CookieJar) -> Result<(), S
 }
 
 fn extract_avatar(data: &Value) -> String {
-    let raw = pick_str(data, &["avatar_url", "avatar", "head_img", "avatar_large", "medium_avatar"]);
+    let raw = pick_str(
+        data,
+        &[
+            "avatar_url",
+            "user_avatar",
+            "user_avatar_url",
+            "avatar",
+            "head_img",
+            "head_url",
+            "avatar_large",
+            "medium_avatar",
+            "avatar_small",
+        ],
+    );
     if !raw.is_empty() {
         return clean_cover(&raw);
     }
-    if let Some(u) = data
-        .pointer("/avatar_thumb/url_list/0")
-        .or_else(|| data.pointer("/avatar_medium/url_list/0"))
-        .and_then(|v| v.as_str())
-    {
-        return clean_cover(u);
+    for ptr in [
+        "/avatar_thumb/url_list/0",
+        "/avatar_medium/url_list/0",
+        "/avatar_larger/url_list/0",
+        "/avatar_url_list/0",
+        "/avatar/url_list/0",
+    ] {
+        if let Some(u) = data.pointer(ptr).and_then(|v| v.as_str()) {
+            let cleaned = clean_cover(u);
+            if !cleaned.is_empty() {
+                return cleaned;
+            }
+        }
     }
     String::new()
+}
+
+fn find_profile_node(root: &Value) -> Option<&Value> {
+    if !root.is_object() {
+        return None;
+    }
+    for key in ["user_profile", "user_info", "profile", "user", "author", "base_info"] {
+        if let Some(node) = root.get(key).filter(|v| v.is_object()) {
+            return Some(node);
+        }
+    }
+    Some(root)
+}
+
+fn is_generic_nick(nick: &str) -> bool {
+    let t = nick.trim();
+    t.is_empty() || t == "红果用户" || t.starts_with("用户") && t.len() <= 14
 }
 
 fn parse_profile(payload: &Value) -> Result<AccountProfile, String> {
@@ -530,7 +567,7 @@ pub async fn account_refresh_profile() -> AccountStatus {
         };
     };
 
-    // 1. 优先尝试从红果 App 用户主页接口读取真实的红果端昵称与头像
+    // 1. 优先尝试从红果 App 用户资料接口读取真实的红果端昵称与头像（多路径兜底）
     let uid = creds
         .profile
         .as_ref()
@@ -540,57 +577,88 @@ pub async fn account_refresh_profile() -> AccountStatus {
         let params = vec![
             ("target_user_id", uid.clone()),
             ("user_id", uid.clone()),
+            ("to_user_id", uid.clone()),
         ];
-        if let Ok(raw) = account_request_json(&creds, "/reading/user/profile/get/v", &params, None).await {
-            if let Some(d) = raw.get("data").filter(|v| v.is_object()) {
-                let info = d
-                    .get("user_profile")
-                    .or_else(|| d.get("user_info"))
-                    .or_else(|| d.get("profile"))
-                    .filter(|v| v.is_object())
-                    .unwrap_or(d);
-                let real_nick = pick_str(info, &["user_name", "screen_name", "nickname", "name"]);
-                let real_avatar = extract_avatar(info);
-                if !real_nick.is_empty() || !real_avatar.is_empty() {
-                    let prev = creds.profile.clone().unwrap_or(AccountProfile {
-                        id: uid.clone(),
-                        nickname: "红果用户".to_string(),
-                        avatar_url: String::new(),
-                    });
-                    let next_profile = AccountProfile {
-                        id: prev.id,
-                        nickname: if real_nick.is_empty() {
-                            prev.nickname
+        for path in [
+            "/reading/user/profile/get/v",
+            "/reading/user/basic_info/get/v",
+            "/reading/user/info/v",
+        ] {
+            if let Ok(raw) = account_request_json(&creds, path, &params, None).await {
+                if let Some(d) = raw.get("data").filter(|v| v.is_object()) {
+                    let info = find_profile_node(d).unwrap_or(d);
+                    let real_nick = pick_str(
+                        info,
+                        &["user_name", "screen_name", "nickname", "nick_name", "name"],
+                    );
+                    let real_avatar = {
+                        let a = extract_avatar(info);
+                        if a.is_empty() {
+                            extract_avatar(d)
                         } else {
-                            clean_text(&real_nick)
-                        },
-                        avatar_url: if real_avatar.is_empty() {
-                            prev.avatar_url
-                        } else {
-                            real_avatar
-                        },
+                            a
+                        }
                     };
-                    creds.profile = Some(next_profile.clone());
-                    let _ = save_creds(&creds);
-                    return AccountStatus {
-                        signed_in: true,
-                        account: Some(next_profile),
-                        auth_source: creds.auth_source,
-                    };
+                    let nick_valid = !real_nick.is_empty() && !is_generic_nick(&real_nick);
+                    if nick_valid || !real_avatar.is_empty() {
+                        let prev = creds.profile.clone().unwrap_or(AccountProfile {
+                            id: uid.clone(),
+                            nickname: "红果用户".to_string(),
+                            avatar_url: String::new(),
+                        });
+                        let next_profile = AccountProfile {
+                            id: prev.id,
+                            nickname: if !real_nick.is_empty() && (nick_valid || is_generic_nick(&prev.nickname)) {
+                                clean_text(&real_nick)
+                            } else {
+                                prev.nickname
+                            },
+                            avatar_url: if real_avatar.is_empty() {
+                                prev.avatar_url
+                            } else {
+                                real_avatar
+                            },
+                        };
+                        creds.profile = Some(next_profile.clone());
+                        let _ = save_creds(&creds);
+                        if !is_generic_nick(&next_profile.nickname) && !next_profile.avatar_url.is_empty() {
+                            return AccountStatus {
+                                signed_in: true,
+                                account: Some(next_profile),
+                                auth_source: creds.auth_source,
+                            };
+                        }
+                    }
                 }
             }
         }
     }
 
-    // 2. 回退网页 passport 资料接口
+    // 2. 回退网页 passport 资料接口（不覆盖已拉取到的真实昵称或头像）
     let mut jar = CookieJar::from_header(&creds.cookie);
     if let Ok(payload) = web_get_json("/passport/account/info/v2/", &[], &mut jar).await {
         if let Ok(profile) = parse_profile(&payload) {
-            creds.profile = Some(profile.clone());
+            let merged = match creds.profile.clone() {
+                Some(prev) => AccountProfile {
+                    id: if prev.id.is_empty() { profile.id } else { prev.id },
+                    nickname: if !is_generic_nick(&prev.nickname) && is_generic_nick(&profile.nickname) {
+                        prev.nickname
+                    } else {
+                        profile.nickname
+                    },
+                    avatar_url: if profile.avatar_url.is_empty() {
+                        prev.avatar_url
+                    } else {
+                        profile.avatar_url
+                    },
+                },
+                None => profile,
+            };
+            creds.profile = Some(merged.clone());
             let _ = save_creds(&creds);
             return AccountStatus {
                 signed_in: true,
-                account: Some(profile),
+                account: Some(merged),
                 auth_source: creds.auth_source,
             };
         }
@@ -760,10 +828,11 @@ pub async fn account_qr_poll(login_id: &str) -> Result<QrPollResult, String> {
     };
     save_creds(&creds)?;
     runtime().lock().await.qr = None;
+    let refreshed = account_refresh_profile().await;
     Ok(QrPollResult {
         status: "signed-in".to_string(),
         signed_in: true,
-        account: Some(profile),
+        account: refreshed.account.or(Some(profile)),
         message: "登录成功".to_string(),
     })
 }
@@ -1064,10 +1133,11 @@ async fn finish_sms_login(
         profile: Some(profile.clone()),
     };
     save_creds(&creds)?;
+    let refreshed = account_refresh_profile().await;
     Ok(SmsLoginResult {
         status: "signed-in".to_string(),
         signed_in: true,
-        account: Some(profile),
+        account: refreshed.account.or(Some(profile)),
         verification: None,
         error: String::new(),
     })

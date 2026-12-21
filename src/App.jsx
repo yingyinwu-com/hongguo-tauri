@@ -109,6 +109,7 @@ export default function App() {
   const [selectedDrama, setSelectedDrama] = useState(null);
   const [favorites, setFavorites] = useState(() => getFavorites());
   const [accountStatus, setAccountStatus] = useState({ signed_in: false, account: null, auth_source: '' });
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [syncVersion, setSyncVersion] = useState(0);
   const [browseRefreshSignal, setBrowseRefreshSignal] = useState(0);
@@ -125,6 +126,10 @@ export default function App() {
     mq.addEventListener?.('change', handler);
     return () => mq.removeEventListener?.('change', handler);
   }, [prefs.theme]);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [accountStatus?.account?.avatar_url]);
 
   useEffect(() => {
     getAccountStatus()
@@ -302,11 +307,12 @@ export default function App() {
               sidebarCollapsed ? 'justify-center px-0' : 'gap-2 px-2.5'
             }`}
           >
-            {accountStatus?.signed_in && accountStatus.account?.avatar_url ? (
+            {accountStatus?.signed_in && accountStatus.account?.avatar_url && !avatarFailed ? (
               <img
                 src={accountStatus.account.avatar_url}
                 alt={accountStatus.account.nickname}
                 referrerPolicy="no-referrer"
+                onError={() => setAvatarFailed(true)}
                 className="h-6 w-6 shrink-0 rounded-full object-cover ring-1 ring-border"
               />
             ) : (
@@ -392,11 +398,12 @@ export default function App() {
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
               title={accountStatus?.signed_in ? '管理红果账号' : '登录红果账号'}
             >
-              {accountStatus?.signed_in && accountStatus.account?.avatar_url ? (
+              {accountStatus?.signed_in && accountStatus.account?.avatar_url && !avatarFailed ? (
                 <img
                   src={accountStatus.account.avatar_url}
                   alt=""
                   referrerPolicy="no-referrer"
+                  onError={() => setAvatarFailed(true)}
                   className="h-4 w-4 rounded-full object-cover"
                 />
               ) : (

@@ -152,11 +152,11 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
       setUpdateInfo(res);
       if (onUpdateInfo) onUpdateInfo(res);
       if (res.has_update) {
-        setNotice(`发现新版本 v${res.latest_version}（命中：${res.hit_source}，${res.latency_ms}ms）`);
+        setNotice(`发现新版本 v${res.latest_version}`);
       } else if (res.hit_source) {
-        setNotice(`当前已是最新版本 v${res.current_version}（检测节点：${res.hit_source}）`);
+        setNotice(`当前已是最新版本 v${res.current_version}`);
       } else {
-        setError('所有更新检测节点均不可用，请稍后重试');
+        setError('检查更新失败，请稍后重试');
       }
     } catch (err) {
       setError(String(err?.message || err));
@@ -270,11 +270,10 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
               版本与热更新
             </h3>
             <p className="mt-1 text-xs text-muted-foreground">
-              当前版本：v{updateInfo?.current_version || '0.2.4'}
-              {updateInfo?.hit_source ? ` · 检测节点：${updateInfo.hit_source}（${updateInfo.latency_ms}ms）` : ''}
+              当前版本：v{updateInfo?.current_version || '0.2.5'}
             </p>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
-              默认并行检测 Gcore 加速节点、多路 CDN 与官方源，自动选择最快可用通道。
+              自动检测新版本并提示更新。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -285,7 +284,7 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
               className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-background px-3 text-xs font-medium hover:bg-accent disabled:opacity-50"
             >
               {checkingUpdate ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-              {checkingUpdate ? '并行检测中...' : '检查更新'}
+              {checkingUpdate ? '检查中...' : '检查更新'}
             </button>
             {updateInfo?.has_update && updateInfo.can_hot_update && hotState?.status !== 'ready' && (
               <button
@@ -342,22 +341,6 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
                 打开发布页面手动下载
               </button>
             )}
-          </div>
-        )}
-
-        {Array.isArray(updateInfo?.mirrors) && updateInfo.mirrors.length > 0 && (
-          <div className="grid grid-cols-1 gap-1.5 pt-1 text-[11px] sm:grid-cols-2">
-            {updateInfo.mirrors.map((m) => (
-              <div
-                key={m.name}
-                className="flex items-center justify-between rounded-md border border-border/60 bg-background/50 px-2.5 py-1.5"
-              >
-                <span className="truncate">{m.name}</span>
-                <span className={m.ok ? 'shrink-0 tabular-nums text-emerald-500' : 'shrink-0 text-muted-foreground'}>
-                  {m.ok ? `${m.latency_ms}ms · v${m.version}` : '不可达'}
-                </span>
-              </div>
-            ))}
           </div>
         )}
       </section>

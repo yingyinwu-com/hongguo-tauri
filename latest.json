@@ -1,13 +1,13 @@
 {
-  "version": "0.2.4",
-  "published_at": "2026-12-22T01:38:00Z",
-  "notes": "1. 优化播放取链速度：红果片源优先直连 App 通道取源，失败后再回退网页端，大幅缩短等待与首帧起播时间；2. 优化沉浸刷剧流畅度：后台预取改为仅预加载下一部剧集目录，不再抢占当前播放带宽；3. 精简并优化更新与系统调用链路（打开链接与组件解压更轻量稳健）；4. 补全 Windows 安装包元信息，本地打包默认仅输出便携版 EXE。",
-  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.4",
-  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.4/hongguo_0.2.4_win-x64.exe",
+  "version": "0.2.5",
+  "published_at": "2026-12-22T02:08:00Z",
+  "notes": "1. 播放起播更快，切集与重开剧集响应更流畅；\n2. 沉浸刷剧体验升级，看剧过程更顺滑、切换下一部更干脆；\n3. 热播推荐切页秒开，浏览榜单更省等待；\n4. 修复红果账号登录后昵称与头像显示不准确的问题，并优化头像加载异常时的兜底显示；\n5. 精简设置页版本更新提示，界面更清爽直观。",
+  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.5",
+  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.5/hongguo_0.2.5_win-x64.exe",
   "windows_mirrors": [
-    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.4/hongguo_0.2.4_win-x64.exe",
-    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.4/hongguo_0.2.4_win-x64.exe",
-    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.4/hongguo_0.2.4_win-x64.exe"
+    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.5/hongguo_0.2.5_win-x64.exe",
+    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.5/hongguo_0.2.5_win-x64.exe",
+    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.5/hongguo_0.2.5_win-x64.exe"
   ],
   "windows_sha256": ""
 }

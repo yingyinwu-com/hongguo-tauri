@@ -1079,6 +1079,109 @@ fn safe_vid_name(raw: &str) -> String {
     }
 }
 
+/// 并发分片拉取加密片源（文件 >= 1 MiB 且服务端支持 HTTP 206 Range 时自动 4 并发切片下载，否则回退单流读取）。
+async fn download_bytes_fast(
+    url: &str,
+    ua: &str,
+    referer: Option<&str>,
+) -> Result<Vec<u8>, reqwest::StatusCode> {
+    let client = media_dl_client();
+    // 1. 探测 Range 支持与文件总长度
+    let mut probe_req = client
+        .get(url)
+        .header("User-Agent", ua)
+        .header("Accept-Encoding", "identity")
+        .header("Range", "bytes=0-0");
+    if let Some(r) = referer {
+        probe_req = probe_req.header("Referer", r);
+    }
+    if let Ok(probe_resp) = probe_req.send().await {
+        if probe_resp.status().as_u16() == 206 {
+            let total_opt = probe_resp
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.split('/').nth(1))
+                .and_then(|n| n.trim().parse::<usize>().ok());
+            if let Some(total) = total_opt {
+                if total >= 1_048_576 && total <= 128 * 1024 * 1024 {
+                    let chunks: usize = 4;
+                    let part_size = (total + chunks - 1) / chunks;
+                    let mut handles = Vec::with_capacity(chunks);
+                    for i in 0..chunks {
+                        let start = i * part_size;
+                        if start >= total {
+                            break;
+                        }
+                        let end = (start + part_size - 1).min(total - 1);
+                        let u = url.to_string();
+                        let ua_s = ua.to_string();
+                        let ref_s = referer.map(|s| s.to_string());
+                        handles.push(tokio::spawn(async move {
+                            let mut req = media_dl_client()
+                                .get(&u)
+                                .header("User-Agent", &ua_s)
+                                .header("Accept-Encoding", "identity")
+                                .header("Range", format!("bytes={start}-{end}"));
+                            if let Some(r) = ref_s.as_deref() {
+                                req = req.header("Referer", r);
+                            }
+                            let resp = req.send().await.ok()?;
+                            if !resp.status().is_success() {
+                                return None;
+                            }
+                            let bytes = resp.bytes().await.ok()?;
+                            if bytes.len() != (end - start + 1) {
+                                return None;
+                            }
+                            Some((start, bytes))
+                        }));
+                    }
+                    let mut buf = vec![0u8; total];
+                    let mut all_ok = true;
+                    for h in handles {
+                        match h.await {
+                            Ok(Some((start, bytes))) => {
+                                buf[start..start + bytes.len()].copy_from_slice(&bytes);
+                            }
+                            _ => {
+                                all_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if all_ok {
+                        return Ok(buf);
+                    }
+                }
+            }
+        } else if !probe_resp.status().is_success() {
+            return Err(probe_resp.status());
+        }
+    }
+
+    // 2. 平滑回退：单流完整 GET 下载
+    let mut req = client
+        .get(url)
+        .header("User-Agent", ua)
+        .header("Accept-Encoding", "identity");
+    if let Some(r) = referer {
+        req = req.header("Referer", r);
+    }
+    let dl_resp = req
+        .send()
+        .await
+        .map_err(|_| reqwest::StatusCode::BAD_GATEWAY)?;
+    if !dl_resp.status().is_success() {
+        return Err(dl_resp.status());
+    }
+    dl_resp
+        .bytes()
+        .await
+        .map(|b| b.to_vec())
+        .map_err(|_| reqwest::StatusCode::BAD_GATEWAY)
+}
+
 /// 将任意 `PlayUrlResponse` 转化为 WebView 可直接播放的地址：
 /// - 若携带 `spade_a`（CENC-AES-CTR 加密 MP4）：下载 → 解密 → 缓存落盘 → 返回本地 `/local` Range 流地址。
 /// - 若为普通远程 HTTP/HTTPS URL：包装为本地 `/proxy` 流地址，透传正确 `Referer` 与 `Range`。
@@ -1114,41 +1217,29 @@ pub async fn prepare_playable_response(mut resp: PlayUrlResponse) -> Result<Play
         } else {
             resp.referer.trim()
         };
-        let mut dl_resp_opt = None;
-        let mut last_status = None;
         let dl_ua = build_app_ua(&crate::app_search::current_profile(), "71332", true);
+        let mut enc_bytes_opt = None;
+        let mut last_status = None;
         for ref_opt in [Some(referer), None] {
-            let mut req = media_dl_client()
-                .get(&resp.url)
-                .header("User-Agent", &dl_ua)
-                .header("Accept-Encoding", "identity");
-            if let Some(r) = ref_opt {
-                req = req.header("Referer", r);
-            }
-            let dl_resp = req
-                .send()
-                .await
-                .map_err(|e| format!("下载加密片源失败: {e}"))?;
-            if dl_resp.status().is_success() {
-                dl_resp_opt = Some(dl_resp);
-                break;
-            }
-            last_status = Some(dl_resp.status());
-            if dl_resp.status().as_u16() != 403 {
-                break;
+            match download_bytes_fast(&resp.url, &dl_ua, ref_opt).await {
+                Ok(bytes) => {
+                    enc_bytes_opt = Some(bytes);
+                    break;
+                }
+                Err(st) => {
+                    last_status = Some(st);
+                    if st.as_u16() != 403 {
+                        break;
+                    }
+                }
             }
         }
-        let Some(dl_resp) = dl_resp_opt else {
+        let Some(enc_bytes) = enc_bytes_opt else {
             let st = last_status
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| "未知错误".to_string());
             return Err(format!("拉取片源失败: HTTP {st}"));
         };
-        let enc_bytes = dl_resp
-            .bytes()
-            .await
-            .map_err(|e| format!("读取片源数据失败: {e}"))?
-            .to_vec();
         if enc_bytes.len() < 1024 {
             return Err("片源数据过短或为空".to_string());
         }

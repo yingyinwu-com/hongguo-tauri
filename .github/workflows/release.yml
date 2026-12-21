@@ -83,7 +83,7 @@ jobs:
             echo "| Linux (x64) | deb 安装包 | [hongguo_${VER}_amd64.deb](${BASE}/hongguo_${VER}_amd64.deb) |"
             echo "| 校验文件 | SHA-256 校验值 | [SHA256SUMS.txt](${BASE}/SHA256SUMS.txt) |"
             echo ""
-            echo "> 如遇 GitHub 下载较慢，可开启应用内「偏好设置 → 版本与热更新」使用多节点加速下载。"
+            echo "> 如遇下载较慢，可在应用内「偏好设置 → 版本与热更新」中检查并下载最新版本。"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 

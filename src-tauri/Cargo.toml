@@ -1,6 +1,6 @@
 [package]
 name = "hongguo"
-version = "0.2.4"
+version = "0.2.5"
 description = "红果短剧极速桌面版"
 edition = "2021"
 
@@ -34,4 +34,4 @@ codegen-units = 1
 lto = true
 opt-level = "z"
 panic = "abort"
-strip = false
+strip = true

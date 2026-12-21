@@ -1,5 +1,4 @@
 //! 纯 Rust 实现的 CENC-AES-CTR MP4 解密与 spade URL 解密。
-//! 1:1 移植自源项目 jackotom/hongguo-drama 的 hongguo.js 与 app-source.js。
 
 use aes::cipher::{block_padding::NoPadding, BlockDecryptMut, BlockEncrypt, KeyInit, KeyIvInit};
 use aes::Aes128;

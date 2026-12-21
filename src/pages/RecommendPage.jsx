@@ -28,6 +28,35 @@ const EXTRA_CATALOG_SOURCES = [
   { id: 'comic-drama', label: '漫剧库', weight: 4 },
 ];
 
+const RECOMMEND_CACHE_KEY = 'hg_recommend_cache_v1';
+const RECOMMEND_CACHE_TTL = 8 * 60 * 1000; // 8 分钟短时缓存
+let recommendMemCache = null;
+
+function readRecommendCache() {
+  const now = Date.now();
+  if (recommendMemCache && now - recommendMemCache.ts < RECOMMEND_CACHE_TTL) {
+    return recommendMemCache;
+  }
+  try {
+    const raw = window.sessionStorage.getItem(RECOMMEND_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && now - Number(parsed.ts || 0) < RECOMMEND_CACHE_TTL && Array.isArray(parsed.pool) && parsed.pool.length > 0) {
+      recommendMemCache = parsed;
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function writeRecommendCache(boards, pool) {
+  const payload = { ts: Date.now(), boards, pool };
+  recommendMemCache = payload;
+  try {
+    window.sessionStorage.setItem(RECOMMEND_CACHE_KEY, JSON.stringify(payload));
+  } catch {}
+}
+
 function buildTasteProfile(favorites = [], history = []) {
   const tagScore = new Map();
   const watchedIds = new Set();
@@ -109,7 +138,17 @@ export default function RecommendPage({
   const [selectedTag, setSelectedTag] = useState('');
   const [seed, setSeed] = useState(0);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (force = false) => {
+    if (!force) {
+      const cached = readRecommendCache();
+      if (cached) {
+        setBoards(cached.boards || []);
+        setPool(cached.pool || []);
+        setError('');
+        setLoading(false);
+        return;
+      }
+    }
     setLoading(true);
     setError('');
     try {
@@ -171,6 +210,8 @@ export default function RecommendPage({
       const list = [...merged.values()];
       if (list.length === 0) {
         setError('暂无可用推荐片单，请检查网络或前往「播放诊断」排查');
+      } else {
+        writeRecommendCache(validBoards, list);
       }
       setPool(list);
     } catch (err) {
@@ -183,7 +224,7 @@ export default function RecommendPage({
   }, []);
 
   useEffect(() => {
-    loadAll();
+    loadAll(refreshSignal > 0);
   }, [loadAll, refreshSignal]);
 
   const profile = useMemo(

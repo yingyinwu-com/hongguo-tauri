@@ -104,6 +104,7 @@ export default function ImmersivePage({
   const detailCacheRef = useRef(new Map());
   const urlCacheRef = useRef(new Map());
   const loadSeqRef = useRef(0);
+  const delayedPrefetchDoneRef = useRef('');
 
   const currentDrama = dramas[currentIndex] || null;
   const isFavorited = currentDrama ? favoriteIds.has(currentDrama.series_id) : false;
@@ -174,15 +175,19 @@ export default function ImmersivePage({
     return res;
   }, []);
 
-  // 仅预取下一部剧的详情（集数列表），避免后台提前下载整集加密片源抢占当前播放带宽
-  const prefetchDrama = useCallback(async (drama) => {
+  // 智能延迟预取：仅在当前剧播放稳定（进度 >= 30%）后才在后台拉取下一部剧第 1 集播放地址，不抢首帧带宽
+  const prefetchNextMedia = useCallback(async (drama) => {
     if (!drama?.series_id) return;
     try {
-      await fetchDetailCached(drama.series_id);
+      const d = await fetchDetailCached(drama.series_id);
+      const firstEp = d?.episodes?.[0];
+      if (firstEp?.vid) {
+        await fetchPlayUrlCached(drama.series_id, firstEp.vid);
+      }
     } catch {
       // 预取失败静默忽略
     }
-  }, [fetchDetailCached]);
+  }, [fetchDetailCached, fetchPlayUrlCached]);
 
   const loadEpisodePlay = useCallback(async (seriesId, ep, seq) => {
     setCurrentEp(ep);
@@ -251,16 +256,19 @@ export default function ImmersivePage({
           return;
         }
         await loadEpisodePlay(d.series_id, firstEp, seq);
-        // 后台预取下一部剧
+        // 首帧阶段只预取下一部剧的轻量目录信息；视频地址延迟到播放进度 >= 30% 后再静默预取
+        delayedPrefetchDoneRef.current = '';
         const nextDrama = dramas[currentIndex + 1];
-        if (nextDrama) prefetchDrama(nextDrama);
+        if (nextDrama?.series_id) {
+          fetchDetailCached(nextDrama.series_id).catch(() => {});
+        }
       })
       .catch((err) => {
         if (loadSeqRef.current !== seq) return;
         setLoadingPlay(false);
         setPlayError(String(err?.message || err));
       });
-  }, [currentDrama?.series_id, currentIndex, dramas, fetchDetailCached, loadEpisodePlay, prefetchDrama]);
+  }, [currentDrama?.series_id, currentIndex, dramas, fetchDetailCached, loadEpisodePlay]);
 
   // 展开评论抽屉时按需拉取
   useEffect(() => {
@@ -357,8 +365,16 @@ export default function ImmersivePage({
     const v = videoRef.current;
     if (!v) return;
     const t = v.currentTime || 0;
+    const dur = v.duration || 0;
     setCurrentTime(t);
-    setDuration(v.duration || 0);
+    setDuration(dur);
+
+    // 播放进度 >= 30% 且本剧尚未预取时，后台静默预取下一部剧第 1 集播放地址
+    if (dur > 0 && t / dur >= 0.3 && currentDrama?.series_id && delayedPrefetchDoneRef.current !== currentDrama.series_id) {
+      delayedPrefetchDoneRef.current = currentDrama.series_id;
+      const nextDrama = dramas[currentIndex + 1];
+      if (nextDrama) prefetchNextMedia(nextDrama);
+    }
 
     // 节流保存观看历史
     const now = Date.now();

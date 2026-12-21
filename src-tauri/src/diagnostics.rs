@@ -130,7 +130,7 @@ pub async fn run_playback_diagnostics() -> DiagnosticsReport {
         probe_url("hema", "河马短剧片源", "https://www.kuaikaw.cn/", false),
         probe_url(
             "updater",
-            "首选热更新加速节点",
+            "版本更新服务",
             "https://gcore.jsdelivr.net/gh/yingyinwu-com/hongguo-tauri@main/latest.json",
             false
         ),
