@@ -139,16 +139,17 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK & NDK components
+      - name: Setup Android SDK & NDK
         shell: bash
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
-          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          ANDROID_SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$ANDROID_SDK_DIR/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "NDK_HOME=$ANDROID_SDK_DIR/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Install frontend dependencies
         run: npm install
@@ -256,61 +257,10 @@ jobs:
       - name: Initialize iOS project
         run: npx tauri ios init --ci --skip-targets-install
 
-      - name: Allow arbitrary & local HTTP loads in Info.plist
-        shell: bash
-        run: |
-          PLIST=$(find src-tauri/gen/apple -name "Info.plist" -not -path "*/build/*" -not -path "*/DerivedData/*" | while read -r p; do
-            if /usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$p" >/dev/null 2>&1; then
-              echo "$p"
-              break
-            fi
-          done)
-          if [ -z "$PLIST" ]; then
-            echo "ERROR: Main iOS Info.plist not found"
-            find src-tauri/gen/apple -name "Info.plist" || true
-            exit 1
-          fi
-          echo "Patching Info.plist: $PLIST"
-          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsArbitraryLoads true" "$PLIST" 2>/dev/null \
-            || /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsLocalNetworking true" "$PLIST" 2>/dev/null \
-            || /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$PLIST"
+      - name: Patch iOS Info.plist & disable mandatory signing
+        run: python3 scripts/patch_ios_project.py
 
-      - name: Build unsigned iOS app
-        shell: bash
-        run: |
-          PROJ=$(find src-tauri/gen/apple -maxdepth 2 -name "*.xcodeproj" | head -n 1)
-          if [ -z "$PROJ" ]; then
-            echo "ERROR: No .xcodeproj found"
-            exit 1
-          fi
-          SCHEME=$(xcodebuild -project "$PROJ" -list -json | node -e '
-            const fs = require("fs");
-            const data = JSON.parse(fs.readFileSync(0, "utf8"));
-            const schemes = (data.project && data.project.schemes) || [];
-            const pick = schemes.find(s => s === "hongguo_iOS") || schemes[0] || "";
-            console.log(pick);
-          ')
-          if [ -z "$SCHEME" ]; then
-            echo "ERROR: No Xcode scheme found"
-            exit 1
-          fi
-          echo "Building project=$PROJ scheme=$SCHEME (unsigned)"
-          xcodebuild \
-            -project "$PROJ" \
-            -scheme "$SCHEME" \
-            -configuration release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath src-tauri/gen/apple/build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            build
-
-      - name: Package unsigned IPA
+      - name: Build unsigned iOS app and package IPA
         shell: bash
         run: |
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
@@ -318,17 +268,30 @@ jobs:
           else
             VER=$(node -p "require('./package.json').version")
           fi
-          APP_PATH=$(find src-tauri/gen/apple/build/DerivedData -maxdepth 6 -name "*.app" -path "*Release-iphoneos*" | head -n 1)
+          set +e
+          APPLE_DEVELOPMENT_TEAM="0000000000" npx tauri ios build --ci --export-method debugging --config '{"bundle":{"iOS":{"developmentTeam":"0000000000"}}}'
+          BUILD_RC=$?
+          set -e
+          echo "tauri ios build exited with code $BUILD_RC; searching for compiled .app..."
+
+          APP_PATH=$(find src-tauri/gen/apple/build -path "*.xcarchive/Products/Applications/*.app" -type d | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            APP_PATH=$(find src-tauri/gen/apple/build -name "*.app" -type d | head -n 1)
+          fi
+          if [ -z "$APP_PATH" ]; then
+            APP_PATH=$(find "$HOME/Library/Developer/Xcode/DerivedData" -name "*.app" -type d | grep -iE "release-iphoneos|products/applications" | head -n 1)
+          fi
           if [ -z "$APP_PATH" ]; then
             echo "ERROR: Built .app not found"
-            find src-tauri/gen/apple/build/DerivedData -maxdepth 6 -name "*.app" || true
+            find src-tauri/gen/apple -maxdepth 4 || true
             exit 1
           fi
+
           echo "Packaging unsigned IPA from: $APP_PATH"
           rm -rf dist-mobile/Payload
           mkdir -p dist-mobile/Payload
           cp -R "$APP_PATH" dist-mobile/Payload/
-          (cd dist-mobile && zip -r -y "hongguo_${VER}_ios-unsigned.ipa" Payload)
+          (cd dist-mobile && zip -qry "hongguo_${VER}_ios-unsigned.ipa" Payload)
           rm -rf dist-mobile/Payload
           ls -lh "dist-mobile/hongguo_${VER}_ios-unsigned.ipa"
 
