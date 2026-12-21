@@ -1,12 +1,12 @@
 [package]
-name = "hongguo-tauri"
-version = "0.2.1"
-description = "红果短剧极速桌面版 (Tauri 2)"
+name = "hongguo"
+version = "0.2.2"
+description = "红果短剧极速桌面版"
 edition = "2021"
 
 [lib]
-name = "hongguo_tauri_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+name = "hongguo_lib"
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

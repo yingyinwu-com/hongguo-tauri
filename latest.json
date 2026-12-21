@@ -1,13 +1,13 @@
 {
-  "version": "0.2.1",
-  "published_at": "2026-12-21T05:00:00Z",
-  "notes": "1. 优化全局与播放器自定义毛玻璃右键菜单；2. 下载管理重构：默认折叠剧集、支持暂停/继续/批量删除（可选删本地文件）/打开文件夹及重启持久化；3. 统一全站自定义毛玻璃下拉框样式；4. 修复红果用户头像与昵称拉取显示；5. 修复诊断页红果 API 404 与西饭域名探测误报；6. 共享 HTTP 客户端实例并开启最小体积优化（独立版约 5.6 MB）。",
-  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.1",
-  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.1/hongguo-tauri-win-x64.exe",
+  "version": "0.2.2",
+  "published_at": "2026-12-21T08:50:00Z",
+  "notes": "1. 统一项目与全平台安装包命名为 hongguo_<版本>；2. 发现热播聚焦红果榜单，搜索保留红果/西饭/河马全源并发，刷新与红果登录移至顶部搜索栏后；3. 优化播放器单行顶栏与观影视口比例；4. 修复设置页默认下载清晰度卡片排版；5. 优先从红果用户主页接口拉取真实昵称与头像；6. 新增发行更新记录与按平台分类的下载链接表格。",
+  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.2",
+  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.2/hongguo_0.2.2_win-x64.exe",
   "windows_mirrors": [
-    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.1/hongguo-tauri-win-x64.exe",
-    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.1/hongguo-tauri-win-x64.exe",
-    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.1/hongguo-tauri-win-x64.exe"
+    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.2/hongguo_0.2.2_win-x64.exe",
+    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.2/hongguo_0.2.2_win-x64.exe",
+    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.2/hongguo_0.2.2_win-x64.exe"
   ],
   "windows_sha256": ""
 }

@@ -268,7 +268,7 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
               版本与热更新
             </h3>
             <p className="mt-1 text-xs text-muted-foreground">
-              当前版本：v{updateInfo?.current_version || '0.2.1'}
+              当前版本：v{updateInfo?.current_version || '0.2.2'}
               {updateInfo?.hit_source ? ` · 检测节点：${updateInfo.hit_source}（${updateInfo.latency_ms}ms）` : ''}
             </p>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
@@ -435,17 +435,18 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
             className="w-full rounded-md border bg-background px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-primary/40"
           />
         </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
+        <div className="grid grid-cols-1 items-stretch gap-3 sm:grid-cols-2">
+          <div className="flex flex-col justify-center gap-2 rounded-lg border border-border/70 bg-background/40 p-3.5">
             <label className="text-xs font-medium">默认下载清晰度</label>
             <Select
               value={downloadQuality}
               onChange={(v) => setDownloadQuality(v)}
-              className="h-9 w-full px-3 bg-background"
+              fullWidth
+              className="h-9 px-3 bg-background"
               options={QUALITY_OPTIONS}
             />
           </div>
-          <label className="flex cursor-pointer items-start gap-2.5 rounded-md border p-3 hover:bg-accent/30">
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border/70 bg-background/40 p-3.5 transition-colors hover:bg-accent/30">
             <input
               type="checkbox"
               checked={allowLowerQuality}
@@ -454,13 +455,13 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
             />
             <div>
               <p className="text-xs font-medium">允许自动降级下载低画质</p>
-              <p className="mt-0.5 text-[11px] text-muted-foreground">
+              <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
                 关闭后会严格按所选清晰度下载，未获取到目标画质时直接报错，不会自动落盘低画质文件。
               </p>
             </div>
           </label>
         </div>
-        <label className="flex cursor-pointer items-start gap-3 rounded-md border p-3 hover:bg-accent/30">
+        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border/70 bg-background/40 p-3.5 transition-colors hover:bg-accent/30">
           <input
             type="checkbox"
             checked={autoTranscodeHevc}

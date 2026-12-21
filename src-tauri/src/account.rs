@@ -529,6 +529,60 @@ pub async fn account_refresh_profile() -> AccountStatus {
             auth_source: String::new(),
         };
     };
+
+    // 1. 优先尝试从红果 App 用户主页接口读取真实的红果端昵称与头像
+    let uid = creds
+        .profile
+        .as_ref()
+        .map(|p| p.id.clone())
+        .unwrap_or_default();
+    if is_numeric_id(&uid) {
+        let params = vec![
+            ("target_user_id", uid.clone()),
+            ("user_id", uid.clone()),
+        ];
+        if let Ok(raw) = account_request_json(&creds, "/reading/user/profile/get/v", &params, None).await {
+            if let Some(d) = raw.get("data").filter(|v| v.is_object()) {
+                let info = d
+                    .get("user_profile")
+                    .or_else(|| d.get("user_info"))
+                    .or_else(|| d.get("profile"))
+                    .filter(|v| v.is_object())
+                    .unwrap_or(d);
+                let real_nick = pick_str(info, &["user_name", "screen_name", "nickname", "name"]);
+                let real_avatar = extract_avatar(info);
+                if !real_nick.is_empty() || !real_avatar.is_empty() {
+                    let prev = creds.profile.clone().unwrap_or(AccountProfile {
+                        id: uid.clone(),
+                        nickname: "红果用户".to_string(),
+                        avatar_url: String::new(),
+                    });
+                    let next_profile = AccountProfile {
+                        id: prev.id,
+                        nickname: if real_nick.is_empty() {
+                            prev.nickname
+                        } else {
+                            clean_text(&real_nick)
+                        },
+                        avatar_url: if real_avatar.is_empty() {
+                            prev.avatar_url
+                        } else {
+                            real_avatar
+                        },
+                    };
+                    creds.profile = Some(next_profile.clone());
+                    let _ = save_creds(&creds);
+                    return AccountStatus {
+                        signed_in: true,
+                        account: Some(next_profile),
+                        auth_source: creds.auth_source,
+                    };
+                }
+            }
+        }
+    }
+
+    // 2. 回退网页 passport 资料接口
     let mut jar = CookieJar::from_header(&creds.cookie);
     if let Ok(payload) = web_get_json("/passport/account/info/v2/", &[], &mut jar).await {
         if let Ok(profile) = parse_profile(&payload) {

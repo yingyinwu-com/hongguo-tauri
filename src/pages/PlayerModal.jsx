@@ -505,8 +505,8 @@ export default function PlayerModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 backdrop-blur-xl sm:p-5">
-      <div className="flex h-[90vh] w-full max-w-6xl overflow-hidden rounded-2xl border border-white/10 bg-zinc-950 text-zinc-100 shadow-2xl shadow-black/80">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-2.5 backdrop-blur-xl sm:p-4">
+      <div className="flex h-[92vh] w-full max-w-[1280px] overflow-hidden rounded-2xl border border-white/10 bg-zinc-950 text-zinc-100 shadow-2xl shadow-black/80">
         {/* 左侧沉浸式播放舞台 */}
         <div
           ref={stageRef}
@@ -529,20 +529,20 @@ export default function PlayerModal({
           )}
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/70 via-black/35 to-black/80" />
 
-          <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-black/45 px-4 py-2.5 text-white backdrop-blur-md">
-            <div className="flex min-w-0 items-center gap-2">
+          <div className="relative z-10 flex h-12 shrink-0 flex-nowrap items-center justify-between gap-3 border-b border-white/10 bg-black/50 px-4 text-white backdrop-blur-md">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
               <h3 className="truncate text-sm font-medium">
                 {detail?.series_title || drama.series_title}
                 {currentEp ? ` · 第 ${currentEp.index} 集` : ''}
               </h3>
               {playMeta && (
-                <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-white/75">
+                <span className="hidden shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-white/75 md:inline-flex">
                   {playMeta.transcoded ? 'H.264 转码' : playMeta.source === 'app' ? '全集直连' : playMeta.source === 'xifan' ? '西饭' : playMeta.source === 'hema' ? '河马' : '网页明文'}
                   {playMeta.codec && !playMeta.transcoded ? ` · ${playMeta.codec.toUpperCase()}` : ''}
                 </span>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex shrink-0 items-center gap-1">
               {currentEp && playMeta?.codec === 'hevc' && !playMeta?.transcoded && (
                 <button
                   onClick={() => runTranscode(detail.series_id, currentEp)}
@@ -838,13 +838,9 @@ export default function PlayerModal({
             ) : null}
           </div>
 
-          <div className="relative z-10 hidden items-center justify-between border-t border-white/10 bg-black/50 px-4 py-1.5 text-[10px] text-white/50 backdrop-blur-md sm:flex">
-            <span>
-              {playMeta?.codec === 'hevc' && !playMeta?.transcoded
-                ? '当前为 HEVC 片源；若黑屏有声，点击上方「转码」或到「设置」开启自动转码 H.264'
-                : '快捷键：空格 播放/暂停 · ←/→ 快退快进 · ↑/↓ 音量 · S/D 倍速 · F 全屏'}
-            </span>
-            <span className="tabular-nums">{filteredDanmaku.length > 0 ? `已载入 ${filteredDanmaku.length} 条弹幕` : '暂无时间轴弹幕'}</span>
+          <div className="relative z-10 hidden items-center justify-between border-t border-white/10 bg-black/45 px-4 py-1.5 text-[10px] text-white/50 backdrop-blur-md sm:flex">
+            <span>快捷键：空格 播放/暂停 · ←/→ 快退快进 · ↑/↓ 音量 · S/D 倍速 · F 全屏</span>
+            <span className="tabular-nums">{filteredDanmaku.length > 0 ? `已载入 ${filteredDanmaku.length} 条弹幕` : '暂无弹幕'}</span>
           </div>
         </div>
 

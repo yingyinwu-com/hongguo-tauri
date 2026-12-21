@@ -50,14 +50,51 @@ jobs:
       - name: Install frontend dependencies
         run: npm install
 
+      - name: Prepare release notes
+        id: notes
+        shell: bash
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+          NOTES=""
+          if [ -f latest.json ]; then
+            NOTES=$(node -e "try{const j=JSON.parse(require('fs').readFileSync('latest.json','utf8'));console.log(j.notes||'');}catch{}")
+          fi
+          {
+            echo "body<<EOF"
+            echo "## 更新内容"
+            echo ""
+            if [ -n "$NOTES" ]; then
+              echo "$NOTES"
+            else
+              echo "- 常规体验优化与问题修复。"
+            fi
+            echo ""
+            echo "## 下载地址"
+            echo ""
+            echo "| 平台 | 安装包 / 版本 | 下载链接 |"
+            echo "| --- | --- | --- |"
+            echo "| Windows (x64) | 绿色便携版（免安装，支持热更新） | [hongguo_${VER}_win-x64.exe](${BASE}/hongguo_${VER}_win-x64.exe) |"
+            echo "| Windows (x64) | Setup 安装版 | [hongguo_${VER}_x64-setup.exe](${BASE}/hongguo_${VER}_x64-setup.exe) |"
+            echo "| Windows (x64) | MSI 安装包 | [hongguo_${VER}_x64_zh-CN.msi](${BASE}/hongguo_${VER}_x64_zh-CN.msi) |"
+            echo "| macOS (Apple Silicon) | M 系列芯片 | [hongguo_${VER}_aarch64.dmg](${BASE}/hongguo_${VER}_aarch64.dmg) |"
+            echo "| macOS (Intel) | Intel 芯片 | [hongguo_${VER}_x64.dmg](${BASE}/hongguo_${VER}_x64.dmg) |"
+            echo "| Linux (x64) | AppImage 免安装 | [hongguo_${VER}_amd64.AppImage](${BASE}/hongguo_${VER}_amd64.AppImage) |"
+            echo "| Linux (x64) | deb 安装包 | [hongguo_${VER}_amd64.deb](${BASE}/hongguo_${VER}_amd64.deb) |"
+            echo "| 校验文件 | SHA-256 校验值 | [SHA256SUMS.txt](${BASE}/SHA256SUMS.txt) |"
+            echo ""
+            echo "> 如遇 GitHub 下载较慢，可开启应用内「偏好设置 → 版本与热更新」使用多节点加速下载。"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: '红果短剧极速版 ${{ github.ref_name }}'
-          releaseBody: '基于 jackotom/hongguo-drama 开发的跨平台桌面版自动构建产物。'
+          releaseName: 'hongguo ${{ github.ref_name }}'
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
@@ -68,11 +105,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $exe = "src-tauri/target/release/hongguo-tauri.exe"
-          $portable = "src-tauri/target/release/hongguo-tauri-win-x64.exe"
+          $ver = "${{ github.ref_name }}".TrimStart('v', 'V')
+          $exe = "src-tauri/target/release/hongguo.exe"
+          $portable = "src-tauri/target/release/hongguo_${ver}_win-x64.exe"
           if (Test-Path $exe) {
             Copy-Item $exe $portable -Force
             $hash = (Get-FileHash -Path $portable -Algorithm SHA256).Hash.ToLower()
-            "$hash  hongguo-tauri-win-x64.exe" | Set-Content -Path "src-tauri/target/release/SHA256SUMS.txt" -Encoding ASCII
+            "$hash  hongguo_${ver}_win-x64.exe" | Set-Content -Path "src-tauri/target/release/SHA256SUMS.txt" -Encoding ASCII
             gh release upload "${{ github.ref_name }}" $portable "src-tauri/target/release/SHA256SUMS.txt" --clobber
           }

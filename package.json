@@ -1,8 +1,8 @@
 {
-  "name": "hongguo-tauri",
+  "name": "hongguo",
   "private": true,
-  "version": "0.2.1",
-  "description": "红果短剧极速桌面版（Tauri 2 + Rust + React + shadcn/ui 风格）",
+  "version": "0.2.2",
+  "description": "红果短剧极速桌面版",
   "type": "module",
   "scripts": {
     "dev": "vite",

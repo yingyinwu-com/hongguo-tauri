@@ -153,8 +153,9 @@ fn parse_manifest(val: &Value, is_github_api: bool) -> Result<(String, String, S
             for asset in assets {
                 let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let dl = asset.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("");
-                if name.eq_ignore_ascii_case("hongguo-tauri-win-x64.exe")
-                    || (name.ends_with(".exe") && !name.to_ascii_lowercase().contains("setup"))
+                let lower = name.to_ascii_lowercase();
+                if lower.contains("win-x64.exe")
+                    || (lower.ends_with(".exe") && !lower.contains("setup") && !lower.contains("installer"))
                 {
                     raw_dl = dl.to_string();
                     break;

@@ -102,6 +102,7 @@ export default function App() {
   const [accountStatus, setAccountStatus] = useState({ signed_in: false, account: null, auth_source: '' });
   const [accountOpen, setAccountOpen] = useState(false);
   const [syncVersion, setSyncVersion] = useState(0);
+  const [browseRefreshSignal, setBrowseRefreshSignal] = useState(0);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [globalMenu, setGlobalMenu] = useState(null);
 
@@ -119,7 +120,7 @@ export default function App() {
       .then((st) => {
         const cur = st || { signed_in: false, account: null, auth_source: '' };
         setAccountStatus(cur);
-        if (cur.signed_in && (!cur.account?.avatar_url || cur.account?.nickname === '红果用户')) {
+        if (cur.signed_in) {
           refreshAccountProfile()
             .then((refreshed) => {
               if (refreshed?.signed_in) setAccountStatus(refreshed);
@@ -319,6 +320,40 @@ export default function App() {
                 </kbd>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                if (activeTab === 'browse') setBrowseRefreshSignal((v) => v + 1);
+                else setActiveTab('browse');
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
+              title="刷新红果片单"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">刷新</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAccountOpen(true)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
+              title={accountStatus?.signed_in ? '管理红果账号' : '登录红果账号'}
+            >
+              {accountStatus?.signed_in && accountStatus.account?.avatar_url ? (
+                <img
+                  src={accountStatus.account.avatar_url}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="h-4 w-4 rounded-full object-cover"
+                />
+              ) : (
+                <UserCircle2 className={`h-3.5 w-3.5 ${accountStatus?.signed_in ? 'text-emerald-500' : 'text-primary'}`} />
+              )}
+              <span className="max-w-[88px] truncate">
+                {accountStatus?.signed_in && accountStatus.account
+                  ? accountStatus.account.nickname
+                  : '登录红果'}
+              </span>
+            </button>
           </div>
         </header>
 
@@ -329,8 +364,7 @@ export default function App() {
                 onSelectDrama={setSelectedDrama}
                 favoriteIds={favoriteIds}
                 onToggleFavorite={handleToggleFavorite}
-                accountStatus={accountStatus}
-                onOpenAccount={() => setAccountOpen(true)}
+                refreshSignal={browseRefreshSignal}
               />
             )}
             {activeTab === 'search' && (

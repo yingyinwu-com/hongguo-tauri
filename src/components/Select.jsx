@@ -16,6 +16,7 @@ export default function Select({
   theme = 'auto',
   title,
   align = 'left', // left | right
+  fullWidth = false,
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
@@ -42,11 +43,13 @@ export default function Select({
   }, [open]);
 
   return (
-    <div ref={rootRef} className="relative inline-flex" title={title}>
+    <div ref={rootRef} className={`relative ${fullWidth ? 'flex w-full' : 'inline-flex'}`} title={title}>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         className={`inline-flex items-center justify-between gap-1.5 rounded-md border text-xs transition-colors outline-none focus:ring-2 focus:ring-primary/40 ${
+          fullWidth ? 'w-full' : ''
+        } ${
           isDark
             ? 'border-white/10 bg-white/10 text-white hover:bg-white/20'
             : 'border-border bg-card text-foreground hover:bg-accent'

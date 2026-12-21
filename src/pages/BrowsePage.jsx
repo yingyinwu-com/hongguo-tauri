@@ -1,20 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, ChevronLeft, ChevronRight, AlertCircle, Play, Heart, Flame, UserCircle2, ExternalLink, Copy, Check, X } from 'lucide-react';
-import { browseCatalog, openExternalUrl, SOURCES } from '../lib/api';
+import { ChevronLeft, ChevronRight, AlertCircle, Play, Heart, Flame } from 'lucide-react';
+import { browseCatalog } from '../lib/api';
 import DramaCard from '../components/DramaCard.jsx';
-
-const SOURCE_OFFICIAL_META = {
-  xifan: {
-    name: '西饭短剧',
-    url: 'https://www.kuaishou.com/',
-    desc: '西饭当前仅接入公开免费集直连，暂不支持在本应用内登录或解锁付费集。如需观看锁定集数，请前往官方端登录观看。',
-  },
-  hema: {
-    name: '河马短剧',
-    url: 'https://www.kuaikaw.cn/',
-    desc: '河马当前仅接入公开免费集直连，暂不支持在本应用内登录或解锁付费集。如需观看锁定集数，请前往河马官方端登录观看。',
-  },
-};
 
 const HONGGUO_CATEGORIES = [
   { id: 'hot-drama', label: '综合热播榜' },
@@ -26,8 +13,8 @@ const HONGGUO_CATEGORIES = [
   { id: 'ai-drama', label: 'AI 剧库' },
 ];
 
-export default function BrowsePage({ onSelectDrama, favoriteIds, onToggleFavorite, accountStatus, onOpenAccount }) {
-  const [source, setSource] = useState('hongguo');
+export default function BrowsePage({ onSelectDrama, favoriteIds, onToggleFavorite, refreshSignal = 0 }) {
+  const source = 'hongguo';
   const [category, setCategory] = useState('hot-drama');
   const [genre, setGenre] = useState('');
   const [page, setPage] = useState(1);
@@ -38,15 +25,12 @@ export default function BrowsePage({ onSelectDrama, favoriteIds, onToggleFavorit
   // Hero 轮播：前 3 部自动切换，点击右侧海报立即切换
   const [heroIndex, setHeroIndex] = useState(0);
   const [heroPaused, setHeroPaused] = useState(false);
-  const [thirdPartyModal, setThirdPartyModal] = useState(null);
-  const [copiedUrl, setCopiedUrl] = useState(false);
-  const [openErr, setOpenErr] = useState('');
 
-  const load = useCallback(async (src, cat, gen, pg) => {
+  const load = useCallback(async (cat, gen, pg) => {
     setLoading(true);
     setError('');
     try {
-      const res = await browseCatalog({ source: src, category: cat, genre: gen, page: pg });
+      const res = await browseCatalog({ source: 'hongguo', category: cat, genre: gen, page: pg });
       setData(res);
       setHeroIndex(0);
     } catch (err) {
@@ -58,8 +42,8 @@ export default function BrowsePage({ onSelectDrama, favoriteIds, onToggleFavorit
   }, []);
 
   useEffect(() => {
-    load(source, category, genre, page);
-  }, [source, category, genre, page, load]);
+    load(category, genre, page);
+  }, [category, genre, page, refreshSignal, load]);
 
   const showHero = !loading && page === 1 && (data.results?.length || 0) >= 3;
   const heroItems = showHero ? data.results.slice(0, 3) : [];
@@ -75,12 +59,6 @@ export default function BrowsePage({ onSelectDrama, favoriteIds, onToggleFavorit
     return () => clearInterval(timer);
   }, [showHero, heroPaused]);
 
-  const switchSource = (srcId) => {
-    setSource(srcId);
-    setGenre('');
-    setPage(1);
-  };
-
   const switchCategory = (id) => {
     setCategory(id);
     setGenre('');
@@ -88,72 +66,7 @@ export default function BrowsePage({ onSelectDrama, favoriteIds, onToggleFavorit
   };
 
   return (
-    <div className="mx-auto flex max-w-7xl flex-col gap-6 p-6">
-      {/* 顶部控制条：来源分段 + 刷新 */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="mygo-segmented">
-          {SOURCES.map((s) => (
-            <button
-              key={s.id}
-              onClick={() => switchSource(s.id)}
-              data-active={source === s.id}
-              className="mygo-segmented-btn"
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-2">
-          {source === 'hongguo' ? (
-            <button
-              type="button"
-              onClick={() => onOpenAccount?.()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-3 text-xs font-medium text-foreground backdrop-blur-md transition-colors hover:bg-secondary"
-            >
-              {accountStatus?.signed_in && accountStatus.account?.avatar_url ? (
-                <img
-                  src={accountStatus.account.avatar_url}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className="h-4 w-4 rounded-full object-cover"
-                />
-              ) : (
-                <UserCircle2 className={`h-3.5 w-3.5 ${accountStatus?.signed_in ? 'text-emerald-500' : 'text-primary'}`} />
-              )}
-              <span className="max-w-[96px] truncate">
-                {accountStatus?.signed_in && accountStatus.account
-                  ? accountStatus.account.nickname
-                  : '登录红果'}
-              </span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setCopiedUrl(false);
-                setOpenErr('');
-                setThirdPartyModal(SOURCE_OFFICIAL_META[source] || SOURCE_OFFICIAL_META.hema);
-              }}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-3 text-xs font-medium text-foreground backdrop-blur-md transition-colors hover:bg-secondary"
-              title="查看官方端登录说明"
-            >
-              <ExternalLink className="h-3.5 w-3.5 text-primary" />
-              <span>{source === 'xifan' ? '登录西饭' : '登录河马'}</span>
-            </button>
-          )}
-
-          <button
-            onClick={() => load(source, category, genre, page)}
-            disabled={loading}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-3 text-xs font-medium text-foreground backdrop-blur-md transition-colors hover:bg-secondary disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            刷新片单
-          </button>
-        </div>
-      </div>
-
+    <div className="mx-auto flex max-w-7xl flex-col gap-5 p-6">
       {/* 电影级三图自动轮播 Hero 焦点横幅（列表中自动隐藏前三部） */}
       {showHero && activeHero && (
         <section
@@ -418,56 +331,6 @@ export default function BrowsePage({ onSelectDrama, favoriteIds, onToggleFavorit
             下一页
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
-        </div>
-      )}
-
-      {/* 西饭/河马官方端登录说明弹窗 */}
-      {thirdPartyModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-2xl border border-border bg-card p-5 text-foreground shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">{thirdPartyModal.name} · 官方端登录</h3>
-              <button
-                type="button"
-                onClick={() => setThirdPartyModal(null)}
-                className="rounded p-1 text-muted-foreground hover:bg-accent"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="mt-3 text-xs leading-relaxed text-muted-foreground">{thirdPartyModal.desc}</p>
-            <div className="mt-3 rounded-lg border bg-background/70 px-3 py-2 text-[11px] text-muted-foreground break-all">
-              {thirdPartyModal.url}
-            </div>
-            {openErr && <p className="mt-2 text-[11px] text-red-400">{openErr}</p>}
-            <div className="mt-4 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(thirdPartyModal.url).catch(() => {});
-                  setCopiedUrl(true);
-                  setTimeout(() => setCopiedUrl(false), 1800);
-                }}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs hover:bg-accent"
-              >
-                {copiedUrl ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedUrl ? '已复制' : '复制网址'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setOpenErr('');
-                  openExternalUrl(thirdPartyModal.url).catch((err) => {
-                    setOpenErr(String(err?.message || '无法自动拉起浏览器，请复制网址手动打开'));
-                  });
-                }}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                浏览器打开
-              </button>
-            </div>
-          </div>
         </div>
       )}
     </div>
