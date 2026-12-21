@@ -18,6 +18,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import {
+  APP_VERSION,
   applyHotUpdate,
   checkForUpdates,
   clearTranscodeCache,
@@ -270,7 +271,7 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
               版本与热更新
             </h3>
             <p className="mt-1 text-xs text-muted-foreground">
-              当前版本：v{updateInfo?.current_version || '0.2.5'}
+              当前版本：v{updateInfo?.current_version || APP_VERSION}
             </p>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
               自动检测新版本并提示更新。

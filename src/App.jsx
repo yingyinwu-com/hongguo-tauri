@@ -205,7 +205,7 @@ export default function App() {
   const ThemeIcon = themeInfo.icon;
 
   return (
-    <div className="ambient-bg flex h-[100dvh] w-screen overflow-hidden bg-background text-foreground">
+    <div className="ambient-bg fixed inset-0 flex h-[100dvh] w-full overflow-hidden bg-background text-foreground">
       {/* 现代毛玻璃侧边导航 */}
       <aside
         className={`hidden shrink-0 flex-col border-r border-border/70 bg-card/55 py-4 backdrop-blur-xl select-none transition-[width] duration-200 md:flex ${
@@ -349,13 +349,18 @@ export default function App() {
       </aside>
 
       {/* 主内容区 */}
-      <main className="flex flex-1 flex-col overflow-hidden">
-        {/* 极简通透顶部工具栏 */}
-        <header className="safe-pt flex shrink-0 items-center justify-between border-b border-border/60 bg-background/60 px-3 py-2.5 backdrop-blur-xl md:px-6">
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-[14px] font-semibold tracking-tight">{TAB_TITLE[activeTab]}</h2>
+      <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {/* 固定通透顶部工具栏 */}
+        <header
+          className="relative z-30 flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background/80 px-3.5 pb-2.5 backdrop-blur-2xl select-none md:px-6"
+          style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <h2 className="truncate text-[15px] font-semibold tracking-tight md:text-[14px]">
+              {TAB_TITLE[activeTab]}
+            </h2>
           </div>
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {updateInfo?.has_update && (
               <button
                 type="button"
@@ -439,7 +444,12 @@ export default function App() {
           </div>
         </header>
 
-        <div key={activeTab} className={`animate-page-in flex-1 ${activeTab === 'immersive' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
+        <div
+          key={activeTab}
+          className={`animate-page-in min-h-0 flex-1 ${
+            activeTab === 'immersive' ? 'overflow-hidden' : 'mobile-scroll overflow-y-auto pb-4 md:pb-0'
+          }`}
+        >
           <Suspense fallback={<PageFallback />}>
             {activeTab === 'browse' && (
               <BrowsePage
@@ -497,8 +507,11 @@ export default function App() {
           </Suspense>
         </div>
 
-        {/* 移动端底部导航栏 */}
-        <nav className="safe-pb flex shrink-0 items-center justify-around border-t border-border/70 bg-card/85 px-1 pt-1.5 pb-1.5 backdrop-blur-xl select-none md:hidden">
+        {/* 移动端固定底部导航栏 */}
+        <nav
+          className="relative z-30 flex shrink-0 items-center justify-around border-t border-border/60 bg-card/90 px-2 pt-1.5 backdrop-blur-2xl select-none touch-manipulation md:hidden"
+          style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 6px)' }}
+        >
           {[
             { id: 'browse', label: '发现', icon: Flame },
             { id: 'recommend', label: '推荐', icon: Sparkles },
@@ -512,20 +525,26 @@ export default function App() {
                 key={id}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                className={`relative flex flex-1 flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-medium transition-colors ${
+                className={`relative flex flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[10px] font-medium transition-all duration-150 active:scale-95 ${
                   active ? 'text-primary' : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                <Icon className="h-[18px] w-[18px]" />
-                <span>{label}</span>
-                {id === 'favorites' && updatedFavCount > 0 && (
-                  <span className="absolute right-[22%] top-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold leading-none text-primary-foreground tabular-nums">
-                    {updatedFavCount}
-                  </span>
-                )}
-                {id === 'settings' && updateInfo?.has_update && (
-                  <span className="absolute right-[28%] top-0.5 h-1.5 w-1.5 rounded-full bg-primary" />
-                )}
+                <span
+                  className={`relative flex h-6 w-10 items-center justify-center rounded-full transition-colors duration-150 ${
+                    active ? 'bg-primary/12' : 'bg-transparent'
+                  }`}
+                >
+                  <Icon className={`h-[18px] w-[18px] transition-transform duration-150 ${active ? 'scale-105' : ''}`} />
+                  {id === 'favorites' && updatedFavCount > 0 && (
+                    <span className="absolute -right-0.5 -top-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold leading-none text-primary-foreground tabular-nums shadow-sm">
+                      {updatedFavCount}
+                    </span>
+                  )}
+                  {id === 'settings' && updateInfo?.has_update && (
+                    <span className="absolute right-0.5 top-0 h-1.5 w-1.5 rounded-full bg-primary ring-2 ring-card" />
+                  )}
+                </span>
+                <span className={active ? 'font-semibold' : ''}>{label}</span>
               </button>
             );
           })}

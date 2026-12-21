@@ -1,13 +1,13 @@
 {
-  "version": "0.2.6",
-  "published_at": "2026-12-22T02:30:00Z",
-  "notes": "1. 新增 Android（ARM64 APK）与 iOS（无签名 IPA）双端构建支持；\n2. 适配手机竖屏布局、刘海屏与底部手势条安全区，新增移动端底部导航栏；\n3. 优化播放器与沉浸刷剧在手机端的显示与操作体验；\n4. 完善移动端沙盒存储与本地流媒体服务初始化。",
-  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.6",
-  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.6/hongguo_0.2.6_win-x64.exe",
+  "version": "0.2.7",
+  "published_at": "2026-12-22T03:24:00+08:00",
+  "notes": "1. 修复 iOS 与 Android 顶栏/底栏随内容滚动回弹未固定的问题，锁定视口与安全区留白；\n2. 修复桌面端顶部栏上内边距被安全区样式覆盖的问题，并优化移动端底部导航胶囊高亮与触控反馈；\n3. 修复云端观看记录同步时已删除剧集可能被播放进度接口复活的问题，并加强软删除字段过滤；\n4. 统一过滤本地收藏与观看记录中的全 0 异常剧集 ID；\n5. 修复前端设置页版本号兜底硬编码滞后的问题，改为直接读取 package.json。",
+  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.7",
+  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.7/hongguo_0.2.7_win-x64.exe",
   "windows_mirrors": [
-    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.6/hongguo_0.2.6_win-x64.exe",
-    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.6/hongguo_0.2.6_win-x64.exe",
-    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.6/hongguo_0.2.6_win-x64.exe"
+    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.7/hongguo_0.2.7_win-x64.exe",
+    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.7/hongguo_0.2.7_win-x64.exe",
+    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.7/hongguo_0.2.7_win-x64.exe"
   ],
   "windows_sha256": ""
 }

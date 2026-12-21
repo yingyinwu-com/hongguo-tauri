@@ -78,11 +78,21 @@ export function saveSeriesFitMode(seriesId, mode) {
   return map[seriesId];
 }
 
+function isValidSeriesId(id) {
+  const s = String(id ?? '').trim();
+  if (!s) return false;
+  // 过滤全 0 异常剧集 ID（如 "0" 或 "0000000000000000000"）
+  if (/^0+$/.test(s)) return false;
+  return true;
+}
+
 export function getWatchHistory() {
-  return readJson(HISTORY_KEY, []);
+  const list = readJson(HISTORY_KEY, []);
+  return Array.isArray(list) ? list.filter((item) => isValidSeriesId(item?.series_id)) : [];
 }
 
 export function saveWatchProgress(entry) {
+  if (!isValidSeriesId(entry?.series_id)) return getWatchHistory();
   const list = getWatchHistory().filter((item) => item.series_id !== entry.series_id);
   const next = [{ ...entry, updated_at: Date.now() }, ...list].slice(0, 80);
   writeJson(HISTORY_KEY, next);
@@ -101,11 +111,13 @@ export function clearWatchHistory() {
 }
 
 export function getFavorites() {
-  return readJson(FAVORITES_KEY, []);
+  const list = readJson(FAVORITES_KEY, []);
+  return Array.isArray(list) ? list.filter((item) => isValidSeriesId(item?.series_id)) : [];
 }
 
 export function toggleFavorite(drama) {
   const list = getFavorites();
+  if (!isValidSeriesId(drama?.series_id)) return { list, favorited: false };
   const exists = list.some((item) => item.series_id === drama.series_id);
   const next = exists
     ? list.filter((item) => item.series_id !== drama.series_id)
@@ -115,8 +127,9 @@ export function toggleFavorite(drama) {
 }
 
 export function updateFavoritesList(next) {
-  writeJson(FAVORITES_KEY, next);
-  return next;
+  const cleaned = Array.isArray(next) ? next.filter((item) => isValidSeriesId(item?.series_id)) : [];
+  writeJson(FAVORITES_KEY, cleaned);
+  return cleaned;
 }
 
 export function markFavoriteSeen(seriesId, episodeCount) {

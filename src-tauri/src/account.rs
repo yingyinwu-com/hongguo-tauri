@@ -1526,10 +1526,27 @@ pub async fn account_pull_favorites() -> Result<Vec<CloudFavoriteItem>, String> 
     Ok(merged)
 }
 
+fn is_soft_deleted(row: &Value) -> bool {
+    for key in ["is_delete", "is_deleted", "deleted"] {
+        if let Some(val) = row.get(key) {
+            if val.as_bool() == Some(true) || val.as_i64() == Some(1) || val.as_u64() == Some(1) {
+                return true;
+            }
+            if let Some(s) = val.as_str() {
+                let lower = s.trim().to_ascii_lowercase();
+                if lower == "1" || lower == "true" {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn parse_history_list(rows: &[Value]) -> Vec<CloudHistoryItem> {
     let mut out = Vec::new();
     for row in rows {
-        if row.get("is_delete").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if is_soft_deleted(row) {
             continue;
         }
         let sid = pick_str(row, &["book_id_str", "book_id", "series_id"]);
@@ -1585,10 +1602,12 @@ pub async fn account_pull_history() -> Result<Vec<CloudHistoryItem>, String> {
 
     let mut by_series: HashMap<String, CloudHistoryItem> = HashMap::new();
     let mut got_any = false;
+    let mut hist_ok = false;
 
     if let Ok(hp) = &hist_res {
         if let Some(arr) = hp.pointer("/data/data_list").and_then(|v| v.as_array()) {
             got_any = true;
+            hist_ok = true;
             for item in parse_history_list(arr) {
                 by_series
                     .entry(item.series_id.clone())
@@ -1610,24 +1629,25 @@ pub async fn account_pull_history() -> Result<Vec<CloudHistoryItem>, String> {
         {
             got_any = true;
             for item in parse_history_list(arr) {
-                by_series
-                    .entry(item.series_id.clone())
-                    .and_modify(|e| {
-                        if item.updated_at >= e.updated_at {
-                            let mut next = item.clone();
-                            if next.series_title.starts_with("剧集 ") && !e.series_title.starts_with("剧集 ") {
-                                next.series_title = e.series_title.clone();
-                            }
-                            if next.cover.is_empty() && !e.cover.is_empty() {
-                                next.cover = e.cover.clone();
-                            }
-                            if next.episode_count == 0 {
-                                next.episode_count = e.episode_count;
-                            }
-                            *e = next;
+                if let Some(e) = by_series.get_mut(&item.series_id) {
+                    if item.updated_at >= e.updated_at {
+                        let mut next = item.clone();
+                        if next.series_title.starts_with("剧集 ") && !e.series_title.starts_with("剧集 ") {
+                            next.series_title = e.series_title.clone();
                         }
-                    })
-                    .or_insert(item);
+                        if next.cover.is_empty() && !e.cover.is_empty() {
+                            next.cover = e.cover.clone();
+                        }
+                        if next.episode_count == 0 {
+                            next.episode_count = e.episode_count;
+                        }
+                        *e = next;
+                    }
+                } else if !hist_ok {
+                    // 仅当观看历史接口不可用时才用 read_progress 回退补全；
+                    // 否则官方 App 已删除的剧集可能仍残留在 read_progress 中，不能将其复活。
+                    by_series.insert(item.series_id.clone(), item);
+                }
             }
         }
     }

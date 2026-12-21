@@ -1,3 +1,7 @@
+import pkg from '../../package.json';
+
+export const APP_VERSION = pkg?.version || '0.0.0';
+
 // 自动判断运行环境：Tauri 桌面壳内走原生命令，浏览器预览走本地开发代理。
 const isTauri = () => typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
 
@@ -263,8 +267,8 @@ export function runPlaybackDiagnostics() {
 export function checkForUpdates() {
   if (isTauri()) return tauriInvoke('check_for_updates');
   return Promise.resolve({
-    current_version: '0.2.5',
-    latest_version: '0.2.5',
+    current_version: APP_VERSION,
+    latest_version: APP_VERSION,
     has_update: false,
     release_notes: '',
     published_at: '',
