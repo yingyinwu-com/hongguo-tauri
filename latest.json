@@ -1,13 +1,13 @@
 {
-  "version": "0.2.8",
-  "published_at": "2026-12-22T04:10:00+08:00",
-  "notes": "1. 修复红果搜索结果缩略图无法显示的问题（自动将字节 CDN .heic/.heif 转为 .webp，并新增破图占位容错）；\n2. 修复播放器倍速下拉菜单被视频/弹幕层遮挡的问题；\n3. 移除播放器与沉浸刷剧视频层上方的 backdrop-blur，消除 Windows 自动 HDR / RTX Video HDR 亮度闪烁并降低移动端 GPU 开销；\n4. 搜索结果分源徽章支持一键本地筛选，最近搜索新增清空按钮，优化首页封面加载速度；\n5. Android 设备指纹池从 6 个扩充至 26 个主流机型，提升风控切换恢复成功率；\n6. 沉浸刷剧改为随机剧库混排打散（不再按排行榜顺序），并修复热播推荐「换一批」无效的问题。",
-  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.8",
-  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.8/hongguo_0.2.8_win-x64.exe",
+  "version": "0.2.9",
+  "published_at": "2026-12-22T08:43:00+08:00",
+  "notes": "1. 新增 Windows 过火绒兼容版（hongguo_0.2.9_win-x64-compat.exe，保留完整符号、默认不内置 FFmpeg），保留原有精简便携版与全部安装包；\n2. 修复安卓/iOS 移动端误弹「需要兼容转码 · 一键下载 FFmpeg」提示并隐藏桌面端转码与置顶按钮；\n3. 桌面端 HEVC 黑屏检测延迟放宽至 1500ms，减少起播误判；\n4. 桌面端 app_base_dir 改为固定指向程序所在目录，并支持自动识别同目录 ffmpeg.exe。",
+  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.9",
+  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.9/hongguo_0.2.9_win-x64.exe",
   "windows_mirrors": [
-    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.8/hongguo_0.2.8_win-x64.exe",
-    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.8/hongguo_0.2.8_win-x64.exe",
-    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.8/hongguo_0.2.8_win-x64.exe"
+    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.9/hongguo_0.2.9_win-x64.exe",
+    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.9/hongguo_0.2.9_win-x64.exe",
+    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.9/hongguo_0.2.9_win-x64.exe"
   ],
   "windows_sha256": ""
 }
