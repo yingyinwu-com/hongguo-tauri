@@ -252,6 +252,7 @@ jobs:
 
   build-ios:
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -322,9 +323,9 @@ jobs:
           path: dist-mobile/*.ipa
           if-no-files-found: error
 
-  publish-mobile:
-    needs: [build-tauri, build-android, build-ios]
-    if: startsWith(github.ref, 'refs/tags/')
+  publish-android:
+    needs: [build-tauri, build-android]
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.build-android.result == 'success'
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -335,13 +336,27 @@ jobs:
           name: android-apk
           path: release-assets
 
+      - name: Upload Android APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -lh release-assets
+          gh release upload "${{ github.ref_name }}" release-assets/* --repo "${{ github.repository }}" --clobber
+
+  publish-ios:
+    needs: [build-tauri, build-ios]
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.build-ios.result == 'success'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
       - name: Download unsigned iOS IPA artifact
         uses: actions/download-artifact@v4
         with:
           name: ios-unsigned-ipa
           path: release-assets
 
-      - name: Upload mobile packages to GitHub Release
+      - name: Upload unsigned iOS IPA to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

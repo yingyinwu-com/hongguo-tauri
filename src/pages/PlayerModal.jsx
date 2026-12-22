@@ -4,6 +4,7 @@ import {
   Loader2,
   Heart,
   AlertCircle,
+  SkipBack,
   SkipForward,
   Download,
   Sparkles,
@@ -105,6 +106,8 @@ export default function PlayerModal({
   const [tempSpeed, setTempSpeed] = useState(null);
   const [cleanScreen, setCleanScreen] = useState(false);
   const [minimized, setMinimized] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
   const [autoNext, setAutoNext] = useState(true);
 
   // 右侧栏标签：episodes / info / comments / danmaku
@@ -133,6 +136,8 @@ export default function PlayerModal({
   const videoRef = useRef(null);
   const stageRef = useRef(null);
   const epBtnRefs = useRef(new Map());
+  const hideControlsTimerRef = useRef(null);
+  const hoveringControlsRef = useRef(false);
   const lastSaveRef = useRef(0);
   const pendingSeekRef = useRef(0);
   const pendingSeekTailRef = useRef(false);
@@ -147,18 +152,111 @@ export default function PlayerModal({
   const dlPollTimerRef = useRef(null);
   const effectiveSpeed = Math.min(MAX_SAFE_SPEED, tempSpeed || speed || 1);
 
-  const toggleFullscreen = useCallback(() => {
-    const v = videoRef.current;
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-    } else if (v?.requestFullscreen) {
-      v.requestFullscreen().catch(() => {
-        stageRef.current?.requestFullscreen?.().catch(() => {});
-      });
-    } else {
-      stageRef.current?.requestFullscreen?.().catch(() => {});
+  const clearHideControlsTimer = useCallback(() => {
+    if (hideControlsTimerRef.current) {
+      clearTimeout(hideControlsTimerRef.current);
+      hideControlsTimerRef.current = null;
     }
   }, []);
+
+  const scheduleHideControls = useCallback(() => {
+    clearHideControlsTimer();
+    if (!isFullscreen || cleanScreen || minimized || hoveringControlsRef.current) return;
+    hideControlsTimerRef.current = setTimeout(() => {
+      if (!hoveringControlsRef.current) {
+        setControlsVisible(false);
+      }
+    }, 2800);
+  }, [clearHideControlsTimer, isFullscreen, cleanScreen, minimized]);
+
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
+    scheduleHideControls();
+  }, [scheduleHideControls]);
+
+  const toggleFullscreen = useCallback(() => {
+    const stage = stageRef.current;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else if (stage?.requestFullscreen) {
+      // 全屏作用于整个舞台容器，保留弹幕层与可自动隐藏的上下工具栏
+      stage.requestFullscreen().catch(() => {
+        videoRef.current?.requestFullscreen?.().catch(() => {});
+      });
+    } else {
+      videoRef.current?.requestFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const fs = Boolean(document.fullscreenElement);
+      setIsFullscreen(fs);
+      setControlsVisible(true);
+      if (fs) {
+        scheduleHideControls();
+      } else {
+        clearHideControlsTimer();
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      clearHideControlsTimer();
+    };
+  }, [scheduleHideControls, clearHideControlsTimer]);
+
+  useEffect(() => {
+    if (!isFullscreen) {
+      setControlsVisible(true);
+      clearHideControlsTimer();
+    } else if (!cleanScreen && !minimized) {
+      scheduleHideControls();
+    }
+  }, [isFullscreen, cleanScreen, minimized, scheduleHideControls, clearHideControlsTimer]);
+
+  const currentEpIndex = useMemo(() => {
+    if (!detail?.episodes?.length || !currentEp) return -1;
+    return detail.episodes.findIndex((e) => e.vid === currentEp.vid);
+  }, [detail?.episodes, currentEp]);
+  const hasPrevEp = currentEpIndex > 0;
+  const hasNextEp = currentEpIndex >= 0 && detail?.episodes ? currentEpIndex < detail.episodes.length - 1 : false;
+
+  const handlePlayPrevEp = useCallback(() => {
+    if (!detail?.episodes?.length || !currentEp) return;
+    const idx = detail.episodes.findIndex((e) => e.vid === currentEp.vid);
+    if (idx > 0) {
+      const prevEp = detail.episodes[idx - 1];
+      loadEpisode(detail.series_id, prevEp, 0);
+      showToast(`已切换至第 ${prevEp.index} 集`);
+    } else {
+      showToast('已经是第 1 集了');
+    }
+  }, [detail, currentEp, loadEpisode, showToast]);
+
+  const handlePlayNextEp = useCallback(() => {
+    if (!detail?.episodes?.length || !currentEp) return;
+    const idx = detail.episodes.findIndex((e) => e.vid === currentEp.vid);
+    const nextEp = detail.episodes[idx + 1];
+    if (nextEp) {
+      loadEpisode(detail.series_id, nextEp, 0);
+      showToast(`已切换至第 ${nextEp.index} 集`);
+    } else {
+      showToast('已经是最后一集了');
+    }
+  }, [detail, currentEp, loadEpisode, showToast]);
+
+  const togglePlayPause = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) {
+      v.play().catch(() => {});
+      showToast('继续播放');
+    } else {
+      v.pause();
+      showToast('已暂停');
+    }
+  }, [showToast]);
 
   // 切换新剧时自动从迷你小屏恢复大屏播放
   useEffect(() => {
@@ -475,10 +573,13 @@ export default function PlayerModal({
   }, [sideTab, detail, currentEp?.vid]);
 
   useEffect(() => {
-    if (videoRef.current) videoRef.current.playbackRate = effectiveSpeed;
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.defaultPlaybackRate !== effectiveSpeed) v.defaultPlaybackRate = effectiveSpeed;
+    if (v.playbackRate !== effectiveSpeed) v.playbackRate = effectiveSpeed;
   }, [effectiveSpeed, playUrl]);
 
-  // 快捷键支持（含长按 → 临时倍速跨集保持、片头按 ← 回上一集末尾、H 独立清屏）
+  // 快捷键支持（捕获阶段防止 Space 在 video/button 焦点上双触发；适配笔记本无 PageUp/PageDown：[/]、N/P、Shift+←/→ 切换上下集）
   useEffect(() => {
     const onKey = (e) => {
       if (minimized) return;
@@ -489,6 +590,10 @@ export default function PlayerModal({
       if (e.key === 'Escape') {
         if (cleanScreen) {
           setCleanScreen(false);
+          return;
+        }
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
           return;
         }
         onClose();
@@ -502,12 +607,34 @@ export default function PlayerModal({
         });
         return;
       }
+      if (
+        e.key === '[' ||
+        e.key === 'PageUp' ||
+        (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'p') ||
+        (e.shiftKey && e.key === 'ArrowLeft')
+      ) {
+        e.preventDefault();
+        handlePlayPrevEp();
+        return;
+      }
+      if (
+        e.key === ']' ||
+        e.key === 'PageDown' ||
+        (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'n') ||
+        (e.shiftKey && e.key === 'ArrowRight')
+      ) {
+        e.preventDefault();
+        handlePlayNextEp();
+        return;
+      }
       if (!v) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
-        if (v.paused) { v.play().catch(() => {}); showToast('继续播放'); }
-        else { v.pause(); showToast('已暂停'); }
+        e.stopPropagation();
+        if (e.repeat) return;
+        togglePlayPause();
+        if (isFullscreen) revealControls();
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         if (v.currentTime <= 3 && detail?.episodes?.length && currentEp) {
@@ -556,6 +683,13 @@ export default function PlayerModal({
     };
     const onKeyUp = (e) => {
       if (minimized) return;
+      const tag = String(e.target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       if (e.key === 'ArrowRight') {
         if (holdRightTimerRef.current) {
           clearTimeout(holdRightTimerRef.current);
@@ -574,13 +708,13 @@ export default function PlayerModal({
         }
       }
     };
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('keyup', onKeyUp, true);
     return () => {
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keyup', onKeyUp, true);
     };
-  }, [onClose, showToast, cleanScreen, detail, currentEp, loadEpisode, speed, changeSpeed, minimized, toggleFullscreen]);
+  }, [onClose, showToast, cleanScreen, detail, currentEp, loadEpisode, speed, changeSpeed, minimized, toggleFullscreen, handlePlayPrevEp, handlePlayNextEp, togglePlayPause, isFullscreen, revealControls]);
 
   const toggleFitMode = () => {
     const next = fitMode === 'contain' ? 'cover' : 'contain';
@@ -698,7 +832,7 @@ export default function PlayerModal({
     }
 
     const now = Date.now();
-    if (now - lastSaveRef.current < 2500) return;
+    if (now - lastSaveRef.current < 5000) return;
     lastSaveRef.current = now;
     saveWatchProgress({
       series_id: detail.series_id,
@@ -777,22 +911,11 @@ export default function PlayerModal({
     });
   };
 
-  const handlePlayNextEp = useCallback(() => {
-    if (!detail?.episodes?.length || !currentEp) return;
-    const idx = detail.episodes.findIndex((e) => e.vid === currentEp.vid);
-    const nextEp = detail.episodes[idx + 1];
-    if (nextEp) {
-      loadEpisode(detail.series_id, nextEp, 0);
-    } else {
-      showToast('已经是最后一集了');
-    }
-  }, [detail, currentEp, loadEpisode, showToast]);
-
   return (
     <div
       className={
         minimized
-          ? 'fixed bottom-20 right-3 z-50 w-[300px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-white/15 bg-zinc-950/95 shadow-2xl shadow-black/80 backdrop-blur-md transition-all sm:w-[340px] md:bottom-5 md:right-5'
+          ? 'fixed bottom-[calc(env(safe-area-inset-bottom,0px)+72px)] right-3 z-50 w-[308px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-white/15 bg-zinc-950/95 shadow-2xl shadow-black/80 backdrop-blur-md transition-all sm:w-[348px] md:bottom-5 md:right-5'
           : 'fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-0 backdrop-blur-xl sm:p-4'
       }
     >
@@ -806,12 +929,21 @@ export default function PlayerModal({
         {/* 左侧沉浸式播放舞台 */}
         <div
           ref={stageRef}
+          onMouseMove={() => {
+            if (isFullscreen && !cleanScreen && !minimized) revealControls();
+          }}
+          onPointerDown={() => {
+            if (isFullscreen && !cleanScreen && !minimized) revealControls();
+          }}
           onContextMenu={(e) => {
+            if (minimized) return;
             e.preventDefault();
             e.stopPropagation();
             setVideoMenu({ x: e.clientX, y: e.clientY });
           }}
-          className="relative flex flex-1 flex-col overflow-hidden bg-zinc-950"
+          className={`relative flex flex-1 flex-col overflow-hidden bg-zinc-950 ${
+            isFullscreen && !cleanScreen && !controlsVisible ? 'cursor-none' : ''
+          }`}
         >
           {/* 柔和封面环境光底图：消除竖屏短剧左右纯黑死边 */}
           {(drama.cover || detail?.cover) && (
@@ -826,7 +958,22 @@ export default function PlayerModal({
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/70 via-black/35 to-black/80" />
 
           {!cleanScreen && !minimized && (
-          <div className="relative z-40 flex h-12 shrink-0 flex-nowrap items-center justify-between gap-3 border-b border-white/10 bg-black/75 px-4 text-white">
+          <div
+            onMouseEnter={() => {
+              hoveringControlsRef.current = true;
+              setControlsVisible(true);
+              clearHideControlsTimer();
+            }}
+            onMouseLeave={() => {
+              hoveringControlsRef.current = false;
+              scheduleHideControls();
+            }}
+            className={`z-40 flex h-12 shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-white/10 bg-black/75 px-3 text-white transition-opacity duration-300 sm:gap-3 sm:px-4 ${
+              isFullscreen ? 'absolute inset-x-0 top-0 backdrop-blur-md' : 'relative'
+            } ${
+              isFullscreen && !controlsVisible ? 'pointer-events-none opacity-0' : 'pointer-events-auto opacity-100'
+            }`}
+          >
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <h3 className="truncate text-sm font-medium">
                 {detail?.series_title || drama.series_title}
@@ -847,7 +994,7 @@ export default function PlayerModal({
                 </span>
               )}
             </div>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 items-center gap-1 overflow-x-auto no-scrollbar max-w-[68%] sm:max-w-none">
               {!IS_MOBILE && currentEp && playMeta?.codec === 'hevc' && !playMeta?.transcoded && (
                 <button
                   onClick={() => runTranscode(detail.series_id, currentEp)}
@@ -991,17 +1138,18 @@ export default function PlayerModal({
             <video
               ref={videoRef}
               src={playUrl || undefined}
+              preload="auto"
               controls={!cleanScreen && !minimized}
               autoPlay
               loop={loopSingle}
               playsInline
               onClick={minimized ? () => {
-                const v = videoRef.current;
-                if (!v) return;
-                if (v.paused) v.play().catch(() => {});
-                else v.pause();
+                togglePlayPause();
               } : undefined}
-              onDoubleClick={minimized ? () => setMinimized(false) : undefined}
+              onDoubleClick={minimized ? () => setMinimized(false) : (e) => {
+                e.preventDefault();
+                toggleFullscreen();
+              }}
               onPlay={() => setIsPlaying(true)}
               onPause={() => setIsPlaying(false)}
               onLoadedMetadata={(e) => {
@@ -1015,7 +1163,12 @@ export default function PlayerModal({
                   e.currentTarget.currentTime = pendingSeekRef.current;
                   pendingSeekRef.current = 0;
                 }
-                e.currentTarget.playbackRate = effectiveSpeed;
+                if (e.currentTarget.defaultPlaybackRate !== effectiveSpeed) {
+                  e.currentTarget.defaultPlaybackRate = effectiveSpeed;
+                }
+                if (e.currentTarget.playbackRate !== effectiveSpeed) {
+                  e.currentTarget.playbackRate = effectiveSpeed;
+                }
                 scheduleHevcCheck();
               }}
               onCanPlay={() => {
@@ -1268,26 +1421,32 @@ export default function PlayerModal({
                   {currentEp ? `第 ${currentEp.index} 集` : '加载中...'} · 点击还原大屏
                 </p>
               </div>
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="flex shrink-0 items-center gap-1 overflow-x-auto no-scrollbar max-w-[68%] sm:max-w-none">
                 <button
                   type="button"
                   onClick={() => {
-                    const v = videoRef.current;
-                    if (!v) return;
-                    if (v.paused) v.play().catch(() => {});
-                    else v.pause();
+                    togglePlayPause();
                   }}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 sm:h-7 sm:w-7"
                   title={isPlaying ? '暂停' : '播放'}
                 >
                   {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 fill-current" />}
                 </button>
                 <button
                   type="button"
+                  onClick={handlePlayPrevEp}
+                  disabled={!hasPrevEp}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-7 sm:w-7"
+                  title="上一集 ([)"
+                >
+                  <SkipBack className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
                   onClick={handlePlayNextEp}
-                  disabled={!detail?.episodes?.length}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 disabled:opacity-40"
-                  title="下一集"
+                  disabled={!hasNextEp}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-7 sm:w-7"
+                  title="下一集 (])"
                 >
                   <SkipForward className="h-3.5 w-3.5" />
                 </button>
@@ -1312,16 +1471,65 @@ export default function PlayerModal({
           )}
 
           {!cleanScreen && !minimized && (
-            <div className="relative z-10 hidden items-center justify-between border-t border-white/10 bg-black/70 px-4 py-1.5 text-[10px] text-white/55 sm:flex">
-              <span>快捷键：空格 暂停 · ←/→ 快退快进 · 长按 → 倍速 · S/D 调速 · H 清屏 · F 全屏</span>
-              <span className="tabular-nums">{filteredDanmaku.length > 0 ? `已载入 ${filteredDanmaku.length} 条弹幕` : '暂无弹幕'}</span>
+            <div
+              onMouseEnter={() => {
+                hoveringControlsRef.current = true;
+                setControlsVisible(true);
+                clearHideControlsTimer();
+              }}
+              onMouseLeave={() => {
+                hoveringControlsRef.current = false;
+                scheduleHideControls();
+              }}
+              className={`z-40 flex shrink-0 items-center justify-between gap-2 border-t border-white/10 bg-black/75 px-3 py-1.5 text-[10px] text-white/75 transition-opacity duration-300 sm:px-4 ${
+                isFullscreen ? 'absolute inset-x-0 bottom-0 backdrop-blur-md' : 'relative'
+              } ${
+                isFullscreen && !controlsVisible ? 'pointer-events-none opacity-0' : 'pointer-events-auto opacity-100'
+              }`}
+            >
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={togglePlayPause}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white hover:bg-white/20 sm:h-6 sm:w-6"
+                  title={isPlaying ? '暂停 (Space)' : '播放 (Space)'}
+                >
+                  {isPlaying ? <Pause className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Play className="h-3.5 w-3.5 fill-current sm:h-3 sm:w-3" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePlayPrevEp}
+                  disabled={!hasPrevEp}
+                  className="inline-flex h-8 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-6 sm:px-1.5 sm:text-[10px]"
+                  title="上一集 (P / [ / Shift+←)"
+                >
+                  <SkipBack className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
+                  <span className="hidden xs:inline sm:inline">上一集</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePlayNextEp}
+                  disabled={!hasNextEp}
+                  className="inline-flex h-8 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-6 sm:px-1.5 sm:text-[10px]"
+                  title="下一集 (N / ] / Shift+→)"
+                >
+                  <SkipForward className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
+                  <span className="hidden xs:inline sm:inline">下一集</span>
+                </button>
+              </div>
+              <span className="hidden truncate text-white/55 lg:inline">
+                快捷键：空格 暂停 · P/N 或 [/] 上下集 · ←/→ 快退快进 · 长按 → 倍速 · S/D 调速 · H 清屏 · F 全屏
+              </span>
+              <span className="shrink-0 tabular-nums text-white/60">
+                {filteredDanmaku.length > 0 ? `${filteredDanmaku.length} 条弹幕` : '暂无弹幕'}
+              </span>
             </div>
           )}
         </div>
 
         {/* 右侧栏：统一深色影院主题（选集 / 简介 / 评论 / 弹幕） */}
         {!cleanScreen && !minimized && (
-        <aside className="flex h-[42%] w-full shrink-0 flex-col border-t border-white/10 bg-zinc-900/95 text-zinc-100 md:h-auto md:w-[300px] md:border-l md:border-t-0">
+        <aside className="flex h-[44%] w-full shrink-0 flex-col border-t border-white/10 bg-zinc-900/95 text-zinc-100 md:h-auto md:w-[280px] md:border-l md:border-t-0 lg:w-[320px]">
           <div className="flex items-center justify-between border-b border-white/10 px-3 py-2.5">
             <div className="inline-flex items-center gap-0.5 rounded-lg border border-white/10 bg-black/40 p-0.5">
               {[
@@ -1414,7 +1622,7 @@ export default function PlayerModal({
                 </div>
               )}
               <div className="flex-1 overflow-y-auto p-3">
-                <div className="grid grid-cols-4 gap-2">
+                <div className="grid grid-cols-5 gap-2 sm:grid-cols-6 md:grid-cols-4">
                   {(detail?.episodes || []).map((ep) => {
                     const active = currentEp?.vid === ep.vid;
                     const locked = ep.web_available === false;
@@ -1427,7 +1635,7 @@ export default function PlayerModal({
                         }}
                         onClick={() => loadEpisode(detail.series_id, ep, 0)}
                         title={locked ? `第 ${ep.index} 集需官方端解锁` : `第 ${ep.index} 集`}
-                        className={`relative inline-flex h-9 items-center justify-center gap-0.5 rounded-lg text-xs font-medium tabular-nums transition-all ${
+                        className={`relative inline-flex h-10 items-center justify-center gap-0.5 rounded-lg text-xs font-medium tabular-nums transition-all md:h-9 ${
                           active
                             ? 'bg-primary text-white shadow-md shadow-primary/35 ring-1 ring-primary'
                             : locked
