@@ -308,6 +308,14 @@ fn patch_stsd(data: &[u8], b: &Mp4Box) -> Result<Vec<u8>, String> {
                 continue;
             }
             let children = parse_boxes(data, p + 8 + hdr_size, p + esize);
+            let (entry_w, entry_h) = if etyp == b"encv" && p + 36 <= p + esize && p + 36 <= data.len() {
+                (
+                    u16::from_be_bytes([data[p + 32], data[p + 33]]) as u32,
+                    u16::from_be_bytes([data[p + 34], data[p + 35]]) as u32,
+                )
+            } else {
+                (0, 0)
+            };
             let new_type: [u8; 4] = if etyp == b"encv" {
                 let mut original: Option<[u8; 4]> = None;
                 if let Some(sinf) = find_child(&children, b"sinf") {
@@ -353,7 +361,29 @@ fn patch_stsd(data: &[u8], b: &Mp4Box) -> Result<Vec<u8>, String> {
             full_entry.extend_from_slice(&data[p + 8..p + 8 + hdr_size]);
             for child in children {
                 if &child.typ != b"sinf" && child.off + child.size <= data.len() {
-                    full_entry.extend_from_slice(&data[child.off..child.off + child.size]);
+                    let mut child_bytes = data[child.off..child.off + child.size].to_vec();
+                    if &child.typ == b"hvcC" && child.size > child.hdr {
+                        let _ = lower_hevc_level(&mut child_bytes[child.hdr..], entry_w, entry_h);
+                    }
+                    full_entry.extend_from_slice(&child_bytes);
+                }
+            }
+            let total_len = full_entry.len() as u32;
+            full_entry[0..4].copy_from_slice(&total_len.to_be_bytes());
+            entries.push(full_entry);
+        } else if (etyp == b"hvc1" || etyp == b"hev1") && p + 8 + 78 <= p + esize && p + 36 <= data.len() {
+            let entry_w = u16::from_be_bytes([data[p + 32], data[p + 33]]) as u32;
+            let entry_h = u16::from_be_bytes([data[p + 34], data[p + 35]]) as u32;
+            let children = parse_boxes(data, p + 8 + 78, p + esize);
+            let mut full_entry = Vec::with_capacity(esize);
+            full_entry.extend_from_slice(&data[p..p + 8 + 78]);
+            for child in children {
+                if child.off + child.size <= data.len() {
+                    let mut child_bytes = data[child.off..child.off + child.size].to_vec();
+                    if &child.typ == b"hvcC" && child.size > child.hdr {
+                        let _ = lower_hevc_level(&mut child_bytes[child.hdr..], entry_w, entry_h);
+                    }
+                    full_entry.extend_from_slice(&child_bytes);
                 }
             }
             let total_len = full_entry.len() as u32;
@@ -489,6 +519,7 @@ pub fn decrypt_mp4_buffer(mut data: Vec<u8>, key: &[u8; 16]) -> Result<Vec<u8>, 
         sizes: Vec<usize>,
         offs: Vec<usize>,
         ivs: Vec<[u8; 8]>,
+        hevc_len_bytes: Option<usize>,
     }
 
     let mut tracks: Vec<TrackDec> = Vec::new();
@@ -508,6 +539,8 @@ pub fn decrypt_mp4_buffer(mut data: Vec<u8>, key: &[u8; 16]) -> Result<Vec<u8>, 
             continue;
         }
         let senc = find_child(ch, b"senc");
+        let hevc_len_bytes = find_child(ch, b"stsd")
+            .and_then(|stsd| detect_lowered_hevc_len_bytes(&data, stsd));
 
         let (Some(ss), Some(n)) = (
             read_u32_be(&data, stsz.off + 12),
@@ -612,6 +645,7 @@ pub fn decrypt_mp4_buffer(mut data: Vec<u8>, key: &[u8; 16]) -> Result<Vec<u8>, 
             sizes,
             offs: sample_offs,
             ivs,
+            hevc_len_bytes,
         });
     }
 
@@ -625,6 +659,21 @@ pub fn decrypt_mp4_buffer(mut data: Vec<u8>, key: &[u8; 16]) -> Result<Vec<u8>, 
             if off.checked_add(sz).map(|e| e <= total).unwrap_or(false) {
                 decrypt_sample_in_place(&cipher, &track.ivs[i], &mut data[off..off + sz]);
             }
+        }
+        if let Some(len_bytes) = track.hevc_len_bytes {
+            let mut samples = Vec::with_capacity(track.offs.len().min(track.sizes.len()));
+            for (&off, &sz) in track.offs.iter().zip(track.sizes.iter()) {
+                if sz > 0 && off.checked_add(sz).map(|e| e <= total).unwrap_or(false) {
+                    samples.push(HevcSample {
+                        start: off as u64,
+                        end: (off + sz) as u64,
+                        length_bytes: len_bytes,
+                    });
+                }
+            }
+            samples.sort_by_key(|s| s.start);
+            let mut cursor = HevcSampleCursor::new(samples);
+            cursor.lower(&mut data, 0);
         }
     }
 
@@ -669,5 +718,315 @@ pub fn detect_mp4_codec(data: &[u8]) -> Option<&'static str> {
         Some("hevc")
     } else {
         None
+    }
+}
+
+/// HEVC Level 5.1 对应的 `general_level_idc` 值。
+pub const HEVC_LEVEL_51: u8 = 153;
+/// Level 4 最大亮度像素数（1080p 上限）。
+pub const HEVC_LEVEL4_MAX_LUMA_PS: u64 = 2_228_224;
+
+/// 返回 `nal` 中跳过 emulation prevention byte（`00 00 03`）后的第 `n` 个 RBSP 字节下标。
+pub fn rbsp_byte(nal: &[u8], mut n: usize) -> Option<usize> {
+    let mut zeros = 0usize;
+    for (i, &b) in nal.iter().enumerate() {
+        if zeros >= 2 && b == 3 {
+            zeros = 0;
+            continue;
+        }
+        if n == 0 {
+            return Some(i);
+        }
+        n -= 1;
+        if b == 0 {
+            zeros += 1;
+        } else {
+            zeros = 0;
+        }
+    }
+    None
+}
+
+/// 将 VPS（32）或 SPS（33）中高于 5.1 的 `general_level_idc` 原地改写为 5.1（153）。
+pub fn lower_nal_level(nal: &mut [u8], nal_type: u8) {
+    let at = match nal_type {
+        32 => 2 + 4 + 11, // VPS: 2-byte header + 4 bytes + 11 bytes profile_tier_level
+        33 => 2 + 1 + 11, // SPS: 2-byte header + 1 byte + 11 bytes profile_tier_level
+        _ => return,
+    };
+    if let Some(i) = rbsp_byte(nal, at) {
+        if nal[i] > HEVC_LEVEL_51 {
+            nal[i] = HEVC_LEVEL_51;
+        }
+    }
+}
+
+/// 检查 `hvcC`（HEVCDecoderConfigurationRecord）payload，若分辨率不超过 1080p 且声明 Level 高于 5.1，
+/// 原地改写 `cfg` 与内部 VPS/SPS 为 Level 5.1，并返回 NAL length field 字节数（1..=4）。
+pub fn lower_hevc_level(cfg: &mut [u8], width: u32, height: u32) -> Option<usize> {
+    if cfg.len() < 23 || width == 0 || height == 0 {
+        return None;
+    }
+    if (width as u64).saturating_mul(height as u64) > HEVC_LEVEL4_MAX_LUMA_PS {
+        return None;
+    }
+    if cfg[12] <= HEVC_LEVEL_51 {
+        return None;
+    }
+    let length_bytes = ((cfg[21] & 0x03) + 1) as usize;
+    cfg[12] = HEVC_LEVEL_51;
+
+    let num_arrays = cfg[22] as usize;
+    let mut p = 23usize;
+    for _ in 0..num_arrays {
+        if p + 3 > cfg.len() {
+            break;
+        }
+        let typ = cfg[p] & 0x3f;
+        let count = u16::from_be_bytes([cfg[p + 1], cfg[p + 2]]) as usize;
+        p += 3;
+        for _ in 0..count {
+            if p + 2 > cfg.len() {
+                return Some(length_bytes);
+            }
+            let size = u16::from_be_bytes([cfg[p], cfg[p + 1]]) as usize;
+            p += 2;
+            if p + size > cfg.len() {
+                return Some(length_bytes);
+            }
+            if typ == 32 || typ == 33 {
+                lower_nal_level(&mut cfg[p..p + size], typ);
+            }
+            p += size;
+        }
+    }
+    Some(length_bytes)
+}
+
+fn detect_lowered_hevc_len_bytes(data: &[u8], stsd: &Mp4Box) -> Option<usize> {
+    let content = stsd.off + 8;
+    let count = read_u32_be(data, content + 4)? as usize;
+    let box_end = (stsd.off + stsd.size).min(data.len());
+    let mut p = content + 8;
+    for _ in 0..count {
+        if p + 8 > box_end {
+            break;
+        }
+        let esize = read_u32_be(data, p)? as usize;
+        if esize < 8 || p + esize > box_end {
+            break;
+        }
+        let etyp = &data[p + 4..p + 8];
+        if matches!(etyp, b"encv" | b"hvc1" | b"hev1") && p + 8 + 78 <= p + esize {
+            let entry_w = u16::from_be_bytes([data[p + 32], data[p + 33]]) as u32;
+            let entry_h = u16::from_be_bytes([data[p + 34], data[p + 35]]) as u32;
+            if entry_w > 0
+                && entry_h > 0
+                && (entry_w as u64).saturating_mul(entry_h as u64) <= HEVC_LEVEL4_MAX_LUMA_PS
+            {
+                let children = parse_boxes(data, p + 8 + 78, p + esize);
+                if let Some(hvcc) = find_child(&children, b"hvcC") {
+                    let payload_start = hvcc.off + hvcc.hdr;
+                    let payload_end = (hvcc.off + hvcc.size).min(box_end);
+                    if payload_end >= payload_start + 23 {
+                        let cfg = &data[payload_start..payload_end];
+                        if cfg[12] > HEVC_LEVEL_51 {
+                            return Some(((cfg[21] & 0x03) + 1) as usize);
+                        }
+                    }
+                }
+            }
+        }
+        p += esize;
+    }
+    None
+}
+
+/// 标记需要执行内嵌 VPS/SPS Level 降级的长度前缀视频样本。
+#[derive(Debug, Clone, Copy)]
+pub struct HevcSample {
+    pub start: u64,
+    pub end: u64,
+    pub length_bytes: usize,
+}
+
+/// 流式跨块边界降级游标：遍历解密后的视频样本字节流，对内嵌 VPS/SPS 改写 Level 6.2 → 5.1。
+pub struct HevcSampleCursor {
+    samples: Vec<HevcSample>,
+    idx: usize,
+    nal: Option<u64>,
+    head: [u8; 36], // 最多 4 字节长度 + 32 字节前缀（含防竞争字节）
+}
+
+impl HevcSampleCursor {
+    pub fn new(samples: Vec<HevcSample>) -> Self {
+        Self {
+            samples,
+            idx: 0,
+            nal: None,
+            head: [0u8; 36],
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.idx >= self.samples.len()
+    }
+
+    pub fn lower(&mut self, buf: &mut [u8], off: u64) {
+        if buf.is_empty() || self.is_empty() {
+            return;
+        }
+        let end = off + buf.len() as u64;
+        while self.idx < self.samples.len() && self.samples[self.idx].start < end {
+            let s = self.samples[self.idx];
+            if s.length_bytes == 0 || s.length_bytes > 4 {
+                self.idx += 1;
+                self.nal = None;
+                continue;
+            }
+            if self.nal.is_none() && s.start < off {
+                // 从样本中间开始读取，无法得知长度前缀边界
+                self.idx += 1;
+                continue;
+            }
+            let mut cur_nal = self.nal.unwrap_or(s.start);
+            while cur_nal < end.min(s.end) {
+                let from = off.max(cur_nal);
+                let to = end.min(s.end).min(cur_nal + self.head.len() as u64);
+                let dst_start = (from - cur_nal) as usize;
+                let dst_end = (to - cur_nal) as usize;
+                let src_start = (from - off) as usize;
+                let src_end = (to - off) as usize;
+                self.head[dst_start..dst_end].copy_from_slice(&buf[src_start..src_end]);
+
+                let h_len = dst_end;
+                if h_len < s.length_bytes {
+                    break;
+                }
+                let mut size = 0u64;
+                for &b in &self.head[..s.length_bytes] {
+                    size = (size << 8) | (b as u64);
+                }
+                let payload = cur_nal + s.length_bytes as u64;
+                if size < 2 || payload.saturating_add(size) > s.end {
+                    cur_nal = s.end;
+                    break;
+                }
+                let next = payload + size;
+                let prefix_end = next.min(cur_nal + self.head.len() as u64);
+                if to > payload {
+                    let nal_end = (to.min(next) - cur_nal) as usize;
+                    let nal_slice = &mut self.head[s.length_bytes..nal_end];
+                    let nal_type = (nal_slice[0] >> 1) & 0x3f;
+                    lower_nal_level(nal_slice, nal_type);
+                    let copy_end = (to.min(next) - cur_nal) as usize;
+                    if copy_end > dst_start {
+                        let out_len = copy_end - dst_start;
+                        buf[src_start..src_start + out_len]
+                            .copy_from_slice(&self.head[dst_start..copy_end]);
+                    }
+                }
+                if to < prefix_end {
+                    break;
+                }
+                cur_nal = next;
+            }
+            if s.end > end {
+                self.nal = Some(cur_nal);
+                return;
+            }
+            self.idx += 1;
+            self.nal = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_rbsp_byte_skips_emulation_prevention() {
+        // 00 00 03 01 -> rbsp: 00 00 01
+        let nal = [0x00, 0x00, 0x03, 0x01, 0xaa];
+        assert_eq!(rbsp_byte(&nal, 0), Some(0));
+        assert_eq!(rbsp_byte(&nal, 1), Some(1));
+        assert_eq!(rbsp_byte(&nal, 2), Some(3));
+        assert_eq!(rbsp_byte(&nal, 3), Some(4));
+        assert_eq!(rbsp_byte(&nal, 4), None);
+    }
+
+    #[test]
+    fn test_lower_nal_level_vps_and_sps() {
+        let mut vps = vec![0x40, 0x01]; // type 32
+        vps.extend_from_slice(&[0u8; 4]);
+        vps.extend_from_slice(&[0u8; 11]);
+        vps.push(186); // Level 6.2
+        lower_nal_level(&mut vps, 32);
+        assert_eq!(vps[17], HEVC_LEVEL_51);
+
+        let mut sps = vec![0x42, 0x01]; // type 33
+        sps.push(0x01);
+        // 插入防竞争字节 00 00 03 00 测试索引偏移
+        sps.extend_from_slice(&[0x00, 0x00, 0x03, 0x00]);
+        sps.extend_from_slice(&[0u8; 8]);
+        sps.push(186);
+        lower_nal_level(&mut sps, 33);
+        assert_eq!(*sps.last().unwrap(), HEVC_LEVEL_51);
+    }
+
+    #[test]
+    fn test_lower_hevc_level_respects_resolution_and_updates_nals() {
+        let mut cfg = vec![0u8; 23];
+        cfg[12] = 186; // Level 6.2
+        cfg[21] = 0x03; // 4-byte NAL length
+        cfg[22] = 1; // 1 array
+
+        let mut sps = vec![0x42, 0x01];
+        sps.extend_from_slice(&[0u8; 12]);
+        sps.push(186);
+
+        cfg.push(0x80 | 33); // SPS array
+        cfg.extend_from_slice(&1u16.to_be_bytes());
+        cfg.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+        cfg.extend_from_slice(&sps);
+
+        // 超过 1080p 不降级
+        assert_eq!(lower_hevc_level(&mut cfg, 3840, 2160), None);
+        assert_eq!(cfg[12], 186);
+
+        // 1080x1920 竖屏 <= 2,228,224 应降级为 5.1
+        assert_eq!(lower_hevc_level(&mut cfg, 1080, 1920), Some(4));
+        assert_eq!(cfg[12], HEVC_LEVEL_51);
+        assert_eq!(*cfg.last().unwrap(), HEVC_LEVEL_51);
+    }
+
+    #[test]
+    fn test_hevc_sample_cursor_across_chunk_boundary() {
+        let mut sps = vec![0x42, 0x01];
+        sps.extend_from_slice(&[0u8; 12]);
+        sps.push(186);
+        sps.extend_from_slice(&[0x11, 0x22, 0x33]);
+
+        let mut sample = Vec::new();
+        sample.extend_from_slice(&(sps.len() as u32).to_be_bytes());
+        sample.extend_from_slice(&sps);
+
+        let split = 9usize; // 刻意切断在 SPS general_level_idc 前面
+        let mut part1 = sample[..split].to_vec();
+        let mut part2 = sample[split..].to_vec();
+
+        let mut cursor = HevcSampleCursor::new(vec![HevcSample {
+            start: 0,
+            end: sample.len() as u64,
+            length_bytes: 4,
+        }]);
+        cursor.lower(&mut part1, 0);
+        cursor.lower(&mut part2, split as u64);
+
+        let mut merged = Vec::new();
+        merged.extend_from_slice(&part1);
+        merged.extend_from_slice(&part2);
+        assert_eq!(merged[4 + 14], HEVC_LEVEL_51);
     }
 }

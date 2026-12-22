@@ -20,6 +20,8 @@ import {
   Repeat,
   Monitor,
   Keyboard,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import {
   addDownloads,
@@ -103,10 +105,18 @@ export default function ImmersivePage({
   const [activeDanmaku, setActiveDanmaku] = useState([]);
   const [toast, setToast] = useState('');
   const [showKeyHint, setShowKeyHint] = useState(false);
+  const [cleanScreen, setCleanScreen] = useState(false);
 
   const videoRef = useRef(null);
   const containerRef = useRef(null);
   const wheelLockRef = useRef(0);
+  const touchStartYRef = useRef(null);
+  const touchStartXRef = useRef(null);
+  const touchStartTimeRef = useRef(0);
+  const touchAxisRef = useRef(null); // null | 'x' | 'y'
+  const lastSwipeAtRef = useRef(0);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
   const firedDanmakuRef = useRef(new Set());
   const lastTimeRef = useRef(0);
   const lastSaveRef = useRef(0);
@@ -407,8 +417,8 @@ export default function ImmersivePage({
     setCurrentTime(t);
     setDuration(dur);
 
-    // 播放进度 >= 30% 且本剧尚未预取时，后台静默预取下一部剧第 1 集播放地址
-    if (dur > 0 && t / dur >= 0.3 && currentDrama?.series_id && delayedPrefetchDoneRef.current !== currentDrama.series_id) {
+    // 播放进度 >= 75% 且本剧尚未预取时，后台静默预取下一部剧第 1 集播放地址
+    if (dur > 0 && t / dur >= 0.75 && currentDrama?.series_id && delayedPrefetchDoneRef.current !== currentDrama.series_id) {
       delayedPrefetchDoneRef.current = currentDrama.series_id;
       const nextDrama = dramas[currentIndex + 1];
       if (nextDrama) prefetchNextMedia(nextDrama);
@@ -464,6 +474,71 @@ export default function ImmersivePage({
     else goPrev();
   };
 
+  // 触摸上下滑动切换剧集（手机端）
+  const handleTouchStart = (e) => {
+    if (drawer || loadingFeed || dramas.length === 0) return;
+    if (e.target?.closest?.('[data-no-swipe="true"]')) return;
+    const t = e.touches?.[0];
+    if (!t) return;
+    touchStartYRef.current = t.clientY;
+    touchStartXRef.current = t.clientX;
+    touchStartTimeRef.current = Date.now();
+    touchAxisRef.current = null;
+    setIsDragging(false);
+  };
+
+  const handleTouchMove = (e) => {
+    if (touchStartYRef.current === null || touchStartXRef.current === null) return;
+    const t = e.touches?.[0];
+    if (!t) return;
+    const dy = t.clientY - touchStartYRef.current;
+    const dx = t.clientX - touchStartXRef.current;
+    if (!touchAxisRef.current) {
+      if (Math.abs(dy) < 8 && Math.abs(dx) < 8) return;
+      touchAxisRef.current = Math.abs(dy) >= Math.abs(dx) ? 'y' : 'x';
+    }
+    if (touchAxisRef.current !== 'y') return;
+    // 阻尼跟手反馈，边界处加大阻尼
+    const atTopEdge = currentIndex <= 0 && dy > 0;
+    const atBottomEdge = currentIndex >= dramas.length - 1 && dy < 0;
+    const factor = atTopEdge || atBottomEdge ? 0.25 : 0.65;
+    const clamped = Math.max(-140, Math.min(140, dy * factor));
+    setIsDragging(true);
+    setDragOffsetY(clamped);
+  };
+
+  const handleTouchEnd = (e) => {
+    const startY = touchStartYRef.current;
+    const axis = touchAxisRef.current;
+    const elapsed = Date.now() - touchStartTimeRef.current;
+    touchStartYRef.current = null;
+    touchStartXRef.current = null;
+    touchAxisRef.current = null;
+    setIsDragging(false);
+    setDragOffsetY(0);
+
+    if (startY === null || axis !== 'y') return;
+    const t = e.changedTouches?.[0];
+    if (!t) return;
+    const dy = t.clientY - startY;
+    const absDy = Math.abs(dy);
+    const isQuickFlick = absDy > 32 && elapsed < 280;
+    const isLongSwipe = absDy > 56;
+    if (!isQuickFlick && !isLongSwipe) return;
+
+    if (dy < 0) goNext();
+    else goPrev();
+    lastSwipeAtRef.current = Date.now();
+  };
+
+  const handleTouchCancel = () => {
+    touchStartYRef.current = null;
+    touchStartXRef.current = null;
+    touchAxisRef.current = null;
+    setIsDragging(false);
+    setDragOffsetY(0);
+  };
+
   // 键盘快捷键
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -489,14 +564,30 @@ export default function ImmersivePage({
       } else if (e.key === 'ArrowRight' && videoRef.current) {
         videoRef.current.currentTime = Math.min(videoRef.current.duration || 0, (videoRef.current.currentTime || 0) + 5);
       } else if (e.key === 'ArrowLeft' && videoRef.current) {
+        if ((videoRef.current.currentTime || 0) <= 3 && detail?.episodes?.length && currentEp) {
+          const idx = detail.episodes.findIndex((x) => x.vid === currentEp.vid);
+          if (idx > 0) {
+            const seq = ++loadSeqRef.current;
+            loadEpisodePlay(detail.series_id, detail.episodes[idx - 1], seq);
+            showToast(`切回第 ${detail.episodes[idx - 1].index} 集`);
+            return;
+          }
+        }
         videoRef.current.currentTime = Math.max(0, (videoRef.current.currentTime || 0) - 5);
+      } else if (e.key.toLowerCase() === 'h') {
+        setCleanScreen((cur) => {
+          const next = !cur;
+          showToast(next ? '已清屏（弹幕独立保留）' : '已退出清屏');
+          return next;
+        });
       } else if (e.key === 'Escape') {
-        setDrawer(null);
+        if (cleanScreen) setCleanScreen(false);
+        else setDrawer(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goNext, goPrev, togglePlay, toggleDanmaku]);
+  }, [goNext, goPrev, togglePlay, toggleDanmaku, cleanScreen, detail, currentEp, loadEpisodePlay, showToast]);
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
@@ -520,8 +611,11 @@ export default function ImmersivePage({
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/55 via-black/30 to-black/75" />
 
       {/* 顶部悬浮片流与模式条 */}
-      <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 px-5 pt-4">
-        <div className="flex flex-wrap items-center gap-1.5 rounded-full border border-white/10 bg-black/70 p-1">
+      <div
+        data-no-swipe="true"
+        className="relative z-20 flex flex-col gap-2 px-3 pt-2.5 md:flex-row md:flex-wrap md:items-center md:justify-between md:px-5 md:pt-4"
+      >
+        <div className="no-scrollbar flex w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-full border border-white/10 bg-black/65 p-1 md:w-auto md:flex-wrap md:gap-1.5 md:bg-black/70">
           {initialFeed?.dramas?.length > 0 && (
             <button
               type="button"
@@ -530,7 +624,7 @@ export default function ImmersivePage({
                 setDramas(initialFeed.dramas);
                 setCurrentIndex(0);
               }}
-              className={`rounded-full px-3 py-1 text-[11.5px] font-medium transition-all ${
+              className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-[11.5px] font-medium transition-all ${
                 channel === 'custom'
                   ? 'bg-primary text-white shadow'
                   : 'text-white/75 hover:text-white'
@@ -546,7 +640,7 @@ export default function ImmersivePage({
                 key={c.id}
                 type="button"
                 onClick={() => setChannel(c.id)}
-                className={`rounded-full px-3 py-1 text-[11.5px] font-medium transition-all ${
+                className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-[11.5px] font-medium transition-all ${
                   active ? 'bg-white text-zinc-950 shadow' : 'text-white/75 hover:text-white'
                 }`}
               >
@@ -556,38 +650,55 @@ export default function ImmersivePage({
           })}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center justify-between gap-1.5 md:justify-end">
           <button
             type="button"
             onClick={() => setAfterEpMode((m) => (m === 'next-ep' ? 'next-drama' : 'next-ep'))}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-white/12 bg-black/70 px-3 text-[11px] font-medium text-white/90 transition-colors hover:bg-black/65"
+            className="inline-flex h-7 items-center gap-1.5 rounded-full border border-white/12 bg-black/65 px-2.5 text-[11px] font-medium text-white/90 transition-colors hover:bg-black/75 md:h-8 md:bg-black/70 md:px-3"
             title="切换本集播完后的默认动作"
           >
-            <Repeat className="h-3.5 w-3.5 text-primary" />
+            <Repeat className="h-3 w-3 text-primary md:h-3.5 md:w-3.5" />
             <span>{afterEpMode === 'next-ep' ? '播完连播下集' : '播完自动刷下剧'}</span>
           </button>
-          <button
-            type="button"
-            onClick={toggleFit}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-white/12 bg-black/70 px-3 text-[11px] font-medium text-white/90 transition-colors hover:bg-black/65"
-            title="切换画面适应/铺满"
-          >
-            <Monitor className="h-3.5 w-3.5" />
-            <span>{fitMode === 'cover' ? '铺满' : '适应'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowKeyHint((v) => !v)}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/12 bg-black/70 text-white/80 transition-colors hover:bg-black/65 hover:text-white"
-            title="快捷键说明"
-          >
-            <Keyboard className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={toggleFit}
+              className="inline-flex h-7 items-center gap-1.5 rounded-full border border-white/12 bg-black/65 px-2.5 text-[11px] font-medium text-white/90 transition-colors hover:bg-black/75 md:h-8 md:bg-black/70 md:px-3"
+              title="切换画面适应/铺满"
+            >
+              <Monitor className="h-3 w-3 md:h-3.5 md:w-3.5" />
+              <span>{fitMode === 'cover' ? '铺满' : '适应'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCleanScreen((v) => !v)}
+              className="hidden h-8 w-8 items-center justify-center rounded-full border border-white/12 bg-black/70 text-white/80 transition-colors hover:bg-black/65 hover:text-white md:inline-flex"
+              title="清屏模式 (H)"
+            >
+              {cleanScreen ? <Eye className="h-3.5 w-3.5 text-primary" /> : <EyeOff className="h-3.5 w-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowKeyHint((v) => !v)}
+              className="hidden h-8 w-8 items-center justify-center rounded-full border border-white/12 bg-black/70 text-white/80 transition-colors hover:bg-black/65 hover:text-white md:inline-flex"
+              title="快捷键说明"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       </div>
 
       {/* 主舞台 */}
-      <div className="relative z-10 flex flex-1 items-center justify-center gap-5 overflow-hidden px-6 pb-5 pt-3">
+      <div
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
+        className="relative z-10 flex flex-1 items-center justify-center gap-5 overflow-hidden px-0 pb-0 pt-2 md:px-6 md:pb-5 md:pt-3"
+        style={{ touchAction: drawer ? 'auto' : 'pan-x' }}
+      >
         {loadingFeed ? (
           <div className="flex flex-col items-center gap-2 text-white/80">
             <Loader2 className="h-6 w-6 animate-spin text-primary" />
@@ -606,9 +717,18 @@ export default function ImmersivePage({
             </button>
           </div>
         ) : (
-          <div className="relative flex h-full max-h-[820px] items-center justify-center gap-4">
-            {/* 居中竖屏播放器 */}
-            <div className="relative flex aspect-[9/16] h-full w-full max-w-full items-center justify-center overflow-hidden rounded-2xl bg-black shadow-2xl ring-1 ring-white/15 md:w-auto md:max-w-[calc(100vw-240px)]">
+          <div
+            style={
+              dragOffsetY !== 0
+                ? { transform: `translateY(${dragOffsetY}px)` }
+                : undefined
+            }
+            className={`relative flex h-full w-full items-center justify-center gap-4 md:max-h-[820px] md:w-auto ${
+              isDragging ? '' : 'transition-transform duration-200 ease-out'
+            }`}
+          >
+            {/* 居中竖屏播放器（手机端全宽沉浸，桌面端居中竖屏卡片） */}
+            <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-black md:aspect-[9/16] md:w-auto md:max-w-[calc(100vw-240px)] md:rounded-2xl md:shadow-2xl md:ring-1 md:ring-white/15">
               {playUrl ? (
                 <video
                   ref={videoRef}
@@ -616,7 +736,10 @@ export default function ImmersivePage({
                   autoPlay
                   playsInline
                   muted={muted}
-                  onClick={togglePlay}
+                  onClick={() => {
+                    if (Date.now() - lastSwipeAtRef.current < 280) return;
+                    togglePlay();
+                  }}
                   onPlay={() => setIsPlaying(true)}
                   onPause={() => setIsPlaying(false)}
                   onTimeUpdate={handleTimeUpdate}
@@ -688,7 +811,10 @@ export default function ImmersivePage({
               {!isPlaying && playUrl && !loadingPlay && !playError && (
                 <button
                   type="button"
-                  onClick={togglePlay}
+                  onClick={() => {
+                    if (Date.now() - lastSwipeAtRef.current < 280) return;
+                    togglePlay();
+                  }}
                   className="absolute flex h-14 w-14 items-center justify-center rounded-full bg-black/70 text-white transition-transform hover:scale-105"
                 >
                   <Play className="ml-0.5 h-6 w-6 fill-current" />
@@ -708,28 +834,29 @@ export default function ImmersivePage({
                 )}
               </div>
 
-              {/* 底部信息与进度条 */}
-              <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-4 pb-3 pt-12">
-                <div className="flex flex-col gap-1">
+              {/* 底部信息与进度条（清屏时隐藏，弹幕层独立保留） */}
+              {!cleanScreen && (
+              <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2 bg-gradient-to-t from-black/92 via-black/55 to-transparent px-3.5 pb-2.5 pt-14 md:px-4 md:pb-3 md:pt-12">
+                <div className="flex flex-col gap-1 pr-14 md:pr-0">
                   <div className="flex items-center gap-2">
-                    <h2 className="line-clamp-1 text-[15px] font-bold text-white drop-shadow">
+                    <h2 className="line-clamp-1 text-[15.5px] font-bold text-white drop-shadow md:text-[15px]">
                       {detail?.series_title || currentDrama.series_title}
                     </h2>
                     {currentEp && (
-                      <span className="shrink-0 rounded bg-primary/85 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
+                      <span className="shrink-0 rounded bg-primary/90 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
                         第 {currentEp.index} 集
                       </span>
                     )}
                   </div>
                   {(detail?.intro || currentDrama.tags?.length > 0) && (
-                    <p className="line-clamp-2 text-[11.5px] leading-snug text-white/75">
+                    <p className="line-clamp-2 text-[11.5px] leading-snug text-white/80 md:text-white/75">
                       {detail?.intro || currentDrama.tags.join(' · ')}
                     </p>
                   )}
                   {currentDrama.tags?.length > 0 && (
                     <div className="flex flex-wrap gap-1 pt-0.5">
                       {currentDrama.tags.slice(0, 3).map((tag) => (
-                        <span key={tag} className="rounded bg-black/55 px-1.5 py-0.5 text-[10px] text-white/90">
+                        <span key={tag} className="rounded bg-white/12 px-1.5 py-0.5 text-[10px] text-white/90 md:bg-black/55">
                           {tag}
                         </span>
                       ))}
@@ -738,9 +865,12 @@ export default function ImmersivePage({
                 </div>
 
                 {/* 可点击进度条 */}
-                <div className="flex items-center gap-2 text-[10.5px] text-white/80 tabular-nums">
-                  <button type="button" onClick={togglePlay} className="text-white hover:text-primary">
-                    {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+                <div
+                  data-no-swipe="true"
+                  className="flex items-center gap-2.5 text-[10.5px] text-white/85 tabular-nums md:gap-2 md:text-white/80"
+                >
+                  <button type="button" onClick={togglePlay} className="p-0.5 text-white hover:text-primary">
+                    {isPlaying ? <Pause className="h-4 w-4 md:h-3.5 md:w-3.5" /> : <Play className="h-4 w-4 fill-current md:h-3.5 md:w-3.5" />}
                   </button>
                   <div
                     onClick={(e) => {
@@ -749,15 +879,16 @@ export default function ImmersivePage({
                       const pct = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
                       videoRef.current.currentTime = pct * duration;
                     }}
-                    className="group relative h-2 flex-1 cursor-pointer py-0.5"
+                    className="group relative flex-1 cursor-pointer py-2 md:py-0.5"
                   >
                     <div className="h-1 w-full overflow-hidden rounded-full bg-white/25">
                       <div className="h-full rounded-full bg-primary transition-[width] duration-100" style={{ width: `${progressPct}%` }} />
                     </div>
                   </div>
-                  <span>{formatTime(currentTime)} / {formatTime(duration)}</span>
+                  <span className="shrink-0">{formatTime(currentTime)} / {formatTime(duration)}</span>
                 </div>
               </div>
+              )}
 
               {/* Toast 提示 */}
               {toast && (
@@ -767,14 +898,17 @@ export default function ImmersivePage({
               )}
             </div>
 
-            {/* 右侧悬浮交互操作栏 */}
-            <div className="flex flex-col items-center gap-3">
+            {/* 右侧悬浮交互操作栏（手机端贴合右下角悬浮，桌面端独立列） */}
+            <div
+              data-no-swipe="true"
+              className="absolute bottom-14 right-2.5 z-20 flex flex-col items-center gap-2.5 md:static md:bottom-auto md:right-auto md:gap-3"
+            >
               <button
                 type="button"
                 onClick={goPrev}
                 disabled={currentIndex <= 0}
                 title="上一部 (↑ / K)"
-                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/70 text-white transition-all hover:bg-black/70 disabled:opacity-30"
+                className="hidden h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/70 text-white transition-all hover:bg-black/70 disabled:opacity-30 md:flex"
               >
                 <ChevronUp className="h-5 w-5" />
               </button>
@@ -783,94 +917,94 @@ export default function ImmersivePage({
                 type="button"
                 onClick={() => onToggleFavorite?.({ ...currentDrama, source: currentDrama.source || 'hongguo' })}
                 title={isFavorited ? '取消收藏' : '加入收藏'}
-                className="group flex flex-col items-center gap-1"
+                className="group flex flex-col items-center gap-0.5 md:gap-1"
               >
-                <span className={`flex h-11 w-11 items-center justify-center rounded-full border bg-black/70 transition-all ${
+                <span className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all md:h-11 md:w-11 ${
                   isFavorited
                     ? 'border-primary/60 bg-primary text-white shadow-lg shadow-primary/35'
-                    : 'border-white/15 bg-black/45 text-white hover:bg-black/70'
+                    : 'border-white/15 bg-black/50 text-white backdrop-blur-sm hover:bg-black/70 md:bg-black/45'
                 }`}>
-                  <Heart className={`h-5 w-5 ${isFavorited ? 'fill-current' : ''}`} />
+                  <Heart className={`h-[18px] w-[18px] md:h-5 md:w-5 ${isFavorited ? 'fill-current' : ''}`} />
                 </span>
-                <span className="text-[10px] text-white/75">{isFavorited ? '已藏' : '收藏'}</span>
+                <span className="text-[10px] text-white/90 drop-shadow md:text-white/75">{isFavorited ? '已藏' : '收藏'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setDrawer((cur) => (cur === 'episodes' ? null : 'episodes'))}
                 title="选集 (E)"
-                className="flex flex-col items-center gap-1"
+                className="flex flex-col items-center gap-0.5 md:gap-1"
               >
-                <span className={`flex h-11 w-11 items-center justify-center rounded-full border bg-black/70 transition-all ${
-                  drawer === 'episodes' ? 'border-white/40 bg-white text-zinc-950' : 'border-white/15 bg-black/45 text-white hover:bg-black/70'
+                <span className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all md:h-11 md:w-11 ${
+                  drawer === 'episodes' ? 'border-white/40 bg-white text-zinc-950' : 'border-white/15 bg-black/50 text-white backdrop-blur-sm hover:bg-black/70 md:bg-black/45'
                 }`}>
-                  <ListVideo className="h-5 w-5" />
+                  <ListVideo className="h-[18px] w-[18px] md:h-5 md:w-5" />
                 </span>
-                <span className="text-[10px] text-white/75">{detail?.episodes?.length ? `${detail.episodes.length}集` : '选集'}</span>
+                <span className="text-[10px] text-white/90 drop-shadow md:text-white/75">{detail?.episodes?.length ? `${detail.episodes.length}集` : '选集'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setDrawer((cur) => (cur === 'comments' ? null : 'comments'))}
                 title="评论 (C)"
-                className="flex flex-col items-center gap-1"
+                className="flex flex-col items-center gap-0.5 md:gap-1"
               >
-                <span className={`flex h-11 w-11 items-center justify-center rounded-full border bg-black/70 transition-all ${
-                  drawer === 'comments' ? 'border-white/40 bg-white text-zinc-950' : 'border-white/15 bg-black/45 text-white hover:bg-black/70'
+                <span className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all md:h-11 md:w-11 ${
+                  drawer === 'comments' ? 'border-white/40 bg-white text-zinc-950' : 'border-white/15 bg-black/50 text-white backdrop-blur-sm hover:bg-black/70 md:bg-black/45'
                 }`}>
-                  <MessageSquare className="h-5 w-5" />
+                  <MessageSquare className="h-[18px] w-[18px] md:h-5 md:w-5" />
                 </span>
-                <span className="text-[10px] text-white/75">评论</span>
+                <span className="text-[10px] text-white/90 drop-shadow md:text-white/75">评论</span>
               </button>
 
               <button
                 type="button"
                 onClick={toggleDanmaku}
                 title="开关弹幕 (D)"
-                className="flex flex-col items-center gap-1"
+                className="flex flex-col items-center gap-0.5 md:gap-1"
               >
-                <span className={`flex h-11 w-11 items-center justify-center rounded-full border bg-black/70 transition-all ${
-                  prefs.danmakuEnabled ? 'border-primary/50 bg-primary/25 text-primary' : 'border-white/15 bg-black/45 text-white/70 hover:bg-black/70'
+                <span className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all md:h-11 md:w-11 ${
+                  prefs.danmakuEnabled ? 'border-primary/50 bg-primary/30 text-primary backdrop-blur-sm md:bg-primary/25' : 'border-white/15 bg-black/50 text-white/80 backdrop-blur-sm hover:bg-black/70 md:bg-black/45 md:text-white/70'
                 }`}>
-                  <Sparkles className="h-5 w-5" />
+                  <Sparkles className="h-[18px] w-[18px] md:h-5 md:w-5" />
                 </span>
-                <span className="text-[10px] text-white/75">弹幕</span>
+                <span className="text-[10px] text-white/90 drop-shadow md:text-white/75">弹幕</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setMuted((v) => !v)}
                 title="静音 (M)"
-                className="flex flex-col items-center gap-1"
+                className="flex flex-col items-center gap-0.5 md:gap-1"
               >
-                <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/70 text-white transition-all hover:bg-black/70">
-                  {muted ? <VolumeX className="h-5 w-5 text-amber-400" /> : <Volume2 className="h-5 w-5" />}
+                <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-sm transition-all hover:bg-black/70 md:h-11 md:w-11 md:bg-black/70">
+                  {muted ? <VolumeX className="h-[18px] w-[18px] text-amber-400 md:h-5 md:w-5" /> : <Volume2 className="h-[18px] w-[18px] md:h-5 md:w-5" />}
                 </span>
-                <span className="text-[10px] text-white/75">{muted ? '静音' : '声音'}</span>
+                <span className="text-[10px] text-white/90 drop-shadow md:text-white/75">{muted ? '静音' : '声音'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleDownloadCurrent}
                 title="下载当前集"
-                className="flex flex-col items-center gap-1"
+                className="flex flex-col items-center gap-0.5 md:gap-1"
               >
-                <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/70 text-white transition-all hover:bg-black/70">
-                  <Download className="h-4.5 w-4.5" />
+                <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-sm transition-all hover:bg-black/70 md:h-11 md:w-11 md:bg-black/70">
+                  <Download className="h-4 w-4 md:h-4.5 md:w-4.5" />
                 </span>
-                <span className="text-[10px] text-white/75">下载</span>
+                <span className="text-[10px] text-white/90 drop-shadow md:text-white/75">下载</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => onOpenFullPlayer?.({ ...currentDrama, source: currentDrama.source || 'hongguo' })}
                 title="在完整影院播放器中打开（支持倍速/转码/置顶/画中画）"
-                className="flex flex-col items-center gap-1"
+                className="flex flex-col items-center gap-0.5 md:gap-1"
               >
-                <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/70 text-white transition-all hover:bg-white hover:text-zinc-950">
-                  <Maximize2 className="h-4.5 w-4.5" />
+                <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-sm transition-all hover:bg-white hover:text-zinc-950 md:h-11 md:w-11 md:bg-black/70">
+                  <Maximize2 className="h-4 w-4 md:h-4.5 md:w-4.5" />
                 </span>
-                <span className="text-[10px] text-white/75">影院</span>
+                <span className="text-[10px] text-white/90 drop-shadow md:text-white/75">影院</span>
               </button>
 
               <button
@@ -878,15 +1012,24 @@ export default function ImmersivePage({
                 onClick={goNext}
                 disabled={currentIndex >= dramas.length - 1}
                 title="下一部 (↓ / J)"
-                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/70 text-white transition-all hover:bg-black/70 disabled:opacity-30"
+                className="hidden h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/70 text-white transition-all hover:bg-black/70 disabled:opacity-30 md:flex"
               >
                 <ChevronDown className="h-5 w-5" />
               </button>
             </div>
 
-            {/* 侧边抽屉：选集 / 评论 */}
+            {/* 选集 / 评论抽屉（手机端底部弹出，桌面端侧边栏） */}
             {drawer && (
-              <aside className="flex h-full w-72 shrink-0 flex-col overflow-hidden rounded-2xl border border-white/12 bg-zinc-950/94">
+              <>
+                <div
+                  data-no-swipe="true"
+                  onClick={() => setDrawer(null)}
+                  className="fixed inset-0 z-30 bg-black/55 md:hidden"
+                />
+                <aside
+                  data-no-swipe="true"
+                  className="fixed inset-x-0 bottom-0 z-40 flex h-[58vh] flex-col overflow-hidden rounded-t-2xl border border-white/12 bg-zinc-950/96 shadow-2xl md:static md:h-full md:w-72 md:shrink-0 md:rounded-2xl md:bg-zinc-950/94"
+                >
                 <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
                   <div className="flex items-center gap-2 text-xs font-semibold text-white">
                     {drawer === 'episodes' ? <ListVideo className="h-4 w-4 text-primary" /> : <MessageSquare className="h-4 w-4 text-primary" />}
@@ -963,6 +1106,7 @@ export default function ImmersivePage({
                   </div>
                 )}
               </aside>
+              </>
             )}
           </div>
         )}

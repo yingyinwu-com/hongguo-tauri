@@ -11,15 +11,28 @@ const WEB_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 
 fn http_client() -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        Client::builder()
-            .user_agent(WEB_UA)
-            .timeout(Duration::from_secs(12))
-            .gzip(true)
-            .build()
-            .expect("failed to build reqwest client")
-    })
+    static DIRECT: OnceLock<Client> = OnceLock::new();
+    static SYSTEM: OnceLock<Client> = OnceLock::new();
+    if crate::ffmpeg::is_bypass_proxy_direct() {
+        DIRECT.get_or_init(|| {
+            Client::builder()
+                .no_proxy()
+                .user_agent(WEB_UA)
+                .timeout(Duration::from_secs(12))
+                .gzip(true)
+                .build()
+                .expect("failed to build direct reqwest client")
+        })
+    } else {
+        SYSTEM.get_or_init(|| {
+            Client::builder()
+                .user_agent(WEB_UA)
+                .timeout(Duration::from_secs(12))
+                .gzip(true)
+                .build()
+                .expect("failed to build reqwest client")
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +96,93 @@ pub struct SeriesDetailResponse {
     pub episode_count: u32,
     pub total: usize,
     pub episodes: Vec<EpisodeItem>,
+    #[serde(default)]
+    pub content_type: i32,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub author_id: String,
+    #[serde(default)]
+    pub score: String,
+    #[serde(default)]
+    pub status_text: String,
+    #[serde(default)]
+    pub is_multi_season: bool,
+    #[serde(default)]
+    pub season_index: u32,
+    #[serde(default)]
+    pub album_id: String,
+    #[serde(default)]
+    pub related_novel_title: String,
+    #[serde(default)]
+    pub related_novel_book_id: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub actors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SeasonItem {
+    pub series_id: String,
+    pub series_title: String,
+    pub season_index: u32,
+    pub label: String,
+    pub episode_count: u32,
+    pub cover: String,
+    pub upcoming: bool,
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdaptationItem {
+    pub series_id: String,
+    pub series_title: String,
+    pub cover: String,
+    pub episode_count: u32,
+    pub format_label: String, // 漫剧 | 真人短剧 | AI 剧
+    pub kind: String,         // season | same_novel | same_title
+    pub heat: String,
+    pub current: bool,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelatedWorksResponse {
+    pub success: bool,
+    pub novel_title: String,
+    pub novel_book_id: String,
+    pub seasons: Vec<SeasonItem>,
+    pub adaptations: Vec<AdaptationItem>,
+    pub author_works: Vec<DramaItem>,
+    pub recommends: Vec<DramaItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewReleaseItem {
+    pub series_id: String,
+    pub series_title: String,
+    pub cover: String,
+    pub episode_count: u32,
+    pub episode_label: String,
+    pub tags: Vec<String>,
+    pub heat: String,
+    pub kind: String,          // real | comic | ai
+    pub online: bool,
+    pub expected_text: String,
+    pub release_date: String,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewReleaseResponse {
+    pub success: bool,
+    pub date: String,
+    pub kind: String,
+    pub dates: Vec<String>,
+    pub items: Vec<NewReleaseItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -668,6 +768,18 @@ pub async fn fetch_series_detail(series_id: &str) -> Result<SeriesDetailResponse
         episode_count: if episode_count > 0 { episode_count } else { episodes.len() as u32 },
         total: episodes.len(),
         episodes,
+        content_type: 0,
+        author: String::new(),
+        author_id: String::new(),
+        score: String::new(),
+        status_text: String::new(),
+        is_multi_season: false,
+        season_index: 0,
+        album_id: String::new(),
+        related_novel_title: String::new(),
+        related_novel_book_id: String::new(),
+        tags: extract_tags(detail),
+        actors: Vec::new(),
     })
 }
 

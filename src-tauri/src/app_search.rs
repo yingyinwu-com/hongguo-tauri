@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -484,14 +484,26 @@ fn sbox() -> &'static Vec<u8> {
 }
 
 pub(crate) fn app_http_client() -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        Client::builder()
-            .timeout(Duration::from_secs(12))
-            .gzip(true)
-            .build()
-            .expect("failed to build app search http client")
-    })
+    static DIRECT: OnceLock<Client> = OnceLock::new();
+    static SYSTEM: OnceLock<Client> = OnceLock::new();
+    if crate::ffmpeg::is_bypass_proxy_direct() {
+        DIRECT.get_or_init(|| {
+            Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(12))
+                .gzip(true)
+                .build()
+                .expect("failed to build direct app search http client")
+        })
+    } else {
+        SYSTEM.get_or_init(|| {
+            Client::builder()
+                .timeout(Duration::from_secs(12))
+                .gzip(true)
+                .build()
+                .expect("failed to build app search http client")
+        })
+    }
 }
 
 fn device_cache() -> &'static RwLock<Option<DeviceIdentity>> {
@@ -654,6 +666,47 @@ pub(crate) fn clear_decrypted_cache_dir() {
             if p.is_file() {
                 let _ = std::fs::remove_file(p);
             }
+        }
+    }
+}
+
+fn recovery_cooldown() -> &'static Mutex<Option<Instant>> {
+    static STATE: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(None))
+}
+
+/// 带 30 秒冷却窗口与失败自动回滚的匿名设备风控恢复。
+/// 返回 `Ok(true)` 表示已切换并注册新设备；`Ok(false)` 表示冷却期内跳过或注册失败已回滚。
+pub(crate) async fn recover_device_identity_with_cooldown() -> Result<bool, String> {
+    let mut cd = recovery_cooldown().lock().await;
+    if let Some(until) = *cd {
+        if Instant::now() < until {
+            return Ok(false);
+        }
+    }
+    *cd = Some(Instant::now() + Duration::from_secs(30));
+
+    let prev_cursor = PROFILE_CURSOR.load(Ordering::Relaxed);
+    let prev_identity = device_cache().read().ok().and_then(|g| g.clone());
+
+    let next_idx = prev_cursor.wrapping_add(1) % DEVICE_PROFILES.len();
+    PROFILE_CURSOR.store(next_idx, Ordering::Relaxed);
+    if let Ok(mut g) = device_cache().write() {
+        *g = None;
+    }
+
+    match get_device_identity().await {
+        Ok(_) => {
+            clear_decrypted_cache_dir();
+            Ok(true)
+        }
+        Err(err) => {
+            // 注册失败：回滚保留原有设备身份与游标，避免破坏浏览和搜索
+            PROFILE_CURSOR.store(prev_cursor, Ordering::Relaxed);
+            if let Ok(mut g) = device_cache().write() {
+                *g = prev_identity;
+            }
+            Err(err)
         }
     }
 }

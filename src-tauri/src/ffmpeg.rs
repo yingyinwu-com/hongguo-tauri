@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -106,14 +107,31 @@ fn safe_name(raw: &str) -> String {
     }
 }
 
+static BYPASS_PROXY_DIRECT: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn is_bypass_proxy_direct() -> bool {
+    BYPASS_PROXY_DIRECT.load(Ordering::Relaxed)
+}
+
 pub(crate) fn media_download_client() -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        Client::builder()
-            .timeout(Duration::from_secs(600))
-            .build()
-            .expect("failed to build media download client")
-    })
+    static DIRECT: OnceLock<Client> = OnceLock::new();
+    static SYSTEM: OnceLock<Client> = OnceLock::new();
+    if is_bypass_proxy_direct() {
+        DIRECT.get_or_init(|| {
+            Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(600))
+                .build()
+                .expect("failed to build direct media download client")
+        })
+    } else {
+        SYSTEM.get_or_init(|| {
+            Client::builder()
+                .timeout(Duration::from_secs(600))
+                .build()
+                .expect("failed to build media download client")
+        })
+    }
 }
 
 fn default_true() -> bool {
@@ -137,6 +155,8 @@ pub struct AppSettings {
     pub download_quality: String,
     #[serde(default = "default_true")]
     pub allow_lower_quality: bool,
+    #[serde(default = "default_true")]
+    pub bypass_proxy_direct: bool,
 }
 
 impl Default for AppSettings {
@@ -147,6 +167,7 @@ impl Default for AppSettings {
             auto_transcode_hevc: false,
             download_quality: default_quality(),
             allow_lower_quality: true,
+            bypass_proxy_direct: true,
         }
     }
 }
@@ -158,10 +179,13 @@ pub fn load_settings() -> AppSettings {
             if parsed.download_dir.trim().is_empty() {
                 parsed.download_dir = default_download_dir().to_string_lossy().to_string();
             }
+            BYPASS_PROXY_DIRECT.store(parsed.bypass_proxy_direct, Ordering::Relaxed);
             return parsed;
         }
     }
-    AppSettings::default()
+    let def = AppSettings::default();
+    BYPASS_PROXY_DIRECT.store(def.bypass_proxy_direct, Ordering::Relaxed);
+    def
 }
 
 pub fn save_settings(patch: serde_json::Value) -> Result<AppSettings, String> {
@@ -174,6 +198,7 @@ pub fn save_settings(patch: serde_json::Value) -> Result<AppSettings, String> {
     let next: AppSettings = serde_json::from_value(current).map_err(|e| e.to_string())?;
     let serialized = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
     std::fs::write(settings_file(), serialized).map_err(|e| format!("保存设置失败: {e}"))?;
+    BYPASS_PROXY_DIRECT.store(next.bypass_proxy_direct, Ordering::Relaxed);
     Ok(next)
 }
 
@@ -1452,6 +1477,159 @@ async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Res
         return Ok(());
     }
 
+    if route_path == "/cenc" {
+        let mut token = None;
+        for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+            if k == "id" {
+                token = Some(v.into_owned());
+                break;
+            }
+        }
+        let Some(id) = token else {
+            stream
+                .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                .await?;
+            return Ok(());
+        };
+        let Some(plan) = super::cenc_stream::get_cenc_plan(&id) else {
+            stream
+                .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
+                .await?;
+            return Ok(());
+        };
+        let total = plan.total_size;
+        if total == 0 {
+            stream
+                .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
+                .await?;
+            return Ok(());
+        }
+        let (start, end, is_partial) = parse_byte_range(range_header.as_deref(), total);
+        let content_len = end - start + 1;
+        let headers = if is_partial {
+            format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {content_len}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+            )
+        } else {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+            )
+        };
+        stream.write_all(headers.as_bytes()).await?;
+        if method == "HEAD" {
+            return Ok(());
+        }
+
+        let (mut hevc_cursor, align_start) = plan.hevc_cursor(start, end + 1);
+        let mut pos = align_start.min(start);
+        let mut buf = vec![0u8; 32 * 1024];
+
+        // 1. 先吐出 512 KiB 探测缓存前缀，实现零等待秒开首帧
+        while pos <= end {
+            let max_take = (end - pos + 1).min(buf.len() as u64);
+            let Some(prefix) = plan.lookup_cached_prefix(pos, max_take) else {
+                break;
+            };
+            let n = prefix.len();
+            if n == 0 {
+                break;
+            }
+            buf[..n].copy_from_slice(prefix);
+            plan.transform_chunk(&mut buf[..n], pos);
+            hevc_cursor.lower(&mut buf[..n], pos);
+            let skip = if pos < start {
+                ((start - pos) as usize).min(n)
+            } else {
+                0
+            };
+            pos += n as u64;
+            if skip < n && stream.write_all(&buf[skip..n]).await.is_err() {
+                return Ok(());
+            }
+        }
+
+        // 2. 对剩余区间流式请求上游并实时解密写出，支持中途断流按断点续传（最多 3 次）
+        let mut retries = 0u32;
+        while pos <= end {
+            let mut req_builder = media_download_client()
+                .get(&plan.source_url)
+                .header("User-Agent", &plan.ua)
+                .header("Accept-Encoding", "identity")
+                .header("Range", format!("bytes={pos}-{end}"));
+            if !plan.referer.trim().is_empty() {
+                req_builder = req_builder.header("Referer", plan.referer.trim());
+            }
+            let mut resp = match req_builder.send().await {
+                Ok(r) if r.status().as_u16() == 206 || r.status().as_u16() == 200 => r,
+                _ => {
+                    if retries < 3 {
+                        retries += 1;
+                        tokio::time::sleep(Duration::from_millis(120 * retries as u64)).await;
+                        continue;
+                    }
+                    break;
+                }
+            };
+            let is_200 = resp.status().as_u16() == 200;
+            let mut to_discard = if is_200 { pos } else { 0 };
+            let mut progressed = false;
+            let mut stream_err = false;
+            loop {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if chunk.is_empty() {
+                            continue;
+                        }
+                        let mut slice = chunk.as_ref();
+                        if to_discard > 0 {
+                            let drop_n = (to_discard as usize).min(slice.len());
+                            to_discard -= drop_n as u64;
+                            slice = &slice[drop_n..];
+                            if slice.is_empty() {
+                                continue;
+                            }
+                        }
+                        let mut rel = 0usize;
+                        while rel < slice.len() && pos <= end {
+                            let take = (slice.len() - rel)
+                                .min(buf.len())
+                                .min((end - pos + 1) as usize);
+                            buf[..take].copy_from_slice(&slice[rel..rel + take]);
+                            plan.transform_chunk(&mut buf[..take], pos);
+                            hevc_cursor.lower(&mut buf[..take], pos);
+                            let skip = if pos < start {
+                                ((start - pos) as usize).min(take)
+                            } else {
+                                0
+                            };
+                            pos += take as u64;
+                            rel += take;
+                            progressed = true;
+                            if skip < take && stream.write_all(&buf[skip..take]).await.is_err() {
+                                return Ok(());
+                            }
+                        }
+                        if pos > end {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        stream_err = true;
+                        break;
+                    }
+                }
+            }
+            if pos <= end && (stream_err || progressed) && retries < 3 {
+                retries += 1;
+                tokio::time::sleep(Duration::from_millis(120 * retries as u64)).await;
+                continue;
+            }
+            break;
+        }
+        return Ok(());
+    }
+
     if route_path == "/proxy" {
         let mut upstream_url = None;
         let mut referer = String::from("https://novelquickapp.com/");
@@ -1486,12 +1664,12 @@ async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Res
 
         let ua = super::app_search::build_app_ua(&super::app_search::current_profile(), "71332", true);
         let mut req_builder = if method == "HEAD" {
-            media_download_client().head(parsed)
+            media_download_client().head(parsed.clone())
         } else {
-            media_download_client().get(parsed)
+            media_download_client().get(parsed.clone())
         };
         req_builder = req_builder
-            .header("User-Agent", ua)
+            .header("User-Agent", &ua)
             .header("Accept-Encoding", "identity")
             .header("Referer", &referer);
         if let Some(ref rh) = range_header {
@@ -1508,6 +1686,18 @@ async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Res
         };
 
         let status = resp.status();
+        let cl_val = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok());
+        // 拦截空 206 响应，防止播放内核报容器解析错误
+        if method == "GET" && status.as_u16() == 206 && cl_val == Some(0) {
+            stream
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+                .await?;
+            return Ok(());
+        }
         let reason = status.canonical_reason().unwrap_or("OK");
         let content_type = resp
             .headers()
@@ -1521,14 +1711,19 @@ async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Res
             .and_then(|v| v.to_str().ok())
             .unwrap_or("bytes")
             .to_string();
+        let cr_header = resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
         let mut hdr = format!(
             "HTTP/1.1 {} {reason}\r\nContent-Type: {content_type}\r\nAccept-Ranges: {accept_ranges}\r\nAccess-Control-Allow-Origin: *\r\n",
             status.as_u16()
         );
-        if let Some(cl) = resp.headers().get("content-length").and_then(|v| v.to_str().ok()) {
+        if let Some(cl) = cl_val {
             hdr.push_str(&format!("Content-Length: {cl}\r\n"));
         }
-        if let Some(cr) = resp.headers().get("content-range").and_then(|v| v.to_str().ok()) {
+        if let Some(ref cr) = cr_header {
             hdr.push_str(&format!("Content-Range: {cr}\r\n"));
         }
         hdr.push_str("Connection: close\r\n\r\n");
@@ -1536,9 +1731,60 @@ async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Res
         if method == "HEAD" {
             return Ok(());
         }
-        while let Ok(Some(chunk)) = resp.chunk().await {
-            if stream.write_all(&chunk).await.is_err() {
+
+        let (range_start, expected_end) = cr_header
+            .as_deref()
+            .and_then(|cr| {
+                let spec = cr.strip_prefix("bytes ")?;
+                let (range_part, _) = spec.split_once('/')?;
+                let (s, e) = range_part.split_once('-')?;
+                Some((s.trim().parse::<u64>().ok()?, e.trim().parse::<u64>().ok()?))
+            })
+            .map(|(s, e)| (s, Some(e)))
+            .unwrap_or((0, cl_val.and_then(|c| c.checked_sub(1))));
+
+        let mut cur_pos = range_start;
+        let mut retries = 0u32;
+        loop {
+            let mut err_cut = false;
+            loop {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if stream.write_all(&chunk).await.is_err() {
+                            return Ok(());
+                        }
+                        cur_pos += chunk.len() as u64;
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        err_cut = true;
+                        break;
+                    }
+                }
+            }
+            let incomplete = expected_end.map(|e| cur_pos <= e).unwrap_or(err_cut);
+            if !incomplete || retries >= 3 {
                 break;
+            }
+            retries += 1;
+            tokio::time::sleep(Duration::from_millis(120 * retries as u64)).await;
+            let resume_range = match expected_end {
+                Some(e) => format!("bytes={cur_pos}-{e}"),
+                None => format!("bytes={cur_pos}-"),
+            };
+            match media_download_client()
+                .get(parsed.clone())
+                .header("User-Agent", &ua)
+                .header("Accept-Encoding", "identity")
+                .header("Referer", &referer)
+                .header("Range", resume_range)
+                .send()
+                .await
+            {
+                Ok(r) if r.status().as_u16() == 206 => {
+                    resp = r;
+                }
+                _ => break,
             }
         }
         return Ok(());

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, AlertCircle, Play, Heart, Flame } from 'lucide-react';
-import { browseCatalog } from '../lib/api';
+import { ChevronLeft, ChevronRight, AlertCircle, Play, Heart, Flame, CalendarDays, Bell } from 'lucide-react';
+import { browseCatalog, getNewReleases } from '../lib/api';
+import { getReservations, toggleReservation } from '../lib/storage';
 import DramaCard from '../components/DramaCard.jsx';
 
 const HONGGUO_CATEGORIES = [
@@ -8,6 +9,7 @@ const HONGGUO_CATEGORIES = [
   { id: 'hot-real-drama', label: '真人热播' },
   { id: 'hot-comic-drama', label: '漫剧热播' },
   { id: 'hot-ai-drama', label: 'AI 剧热播' },
+  { id: 'new-releases', label: '上新日历' },
   { id: 'real-drama', label: '真人剧库' },
   { id: 'comic-drama', label: '漫剧库' },
   { id: 'ai-drama', label: 'AI 剧库' },
@@ -22,17 +24,30 @@ export default function BrowsePage({ onSelectDrama, favoriteIds, onToggleFavorit
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  // 上新日历状态
+  const [releaseDate, setReleaseDate] = useState('');
+  const [releaseKind, setReleaseKind] = useState('all'); // all | real | comic
+  const [releaseData, setReleaseData] = useState({ dates: [], items: [] });
+  const [reservedIds, setReservedIds] = useState(() => new Set(getReservations().map((r) => r.series_id)));
+
   // Hero 轮播：前 3 部自动切换，点击右侧海报立即切换
   const [heroIndex, setHeroIndex] = useState(0);
   const [heroPaused, setHeroPaused] = useState(false);
 
-  const load = useCallback(async (cat, gen, pg) => {
+  const load = useCallback(async (cat, gen, pg, rDate, rKind) => {
     setLoading(true);
     setError('');
     try {
-      const res = await browseCatalog({ source: 'hongguo', category: cat, genre: gen, page: pg });
-      setData(res);
-      setHeroIndex(0);
+      if (cat === 'new-releases') {
+        const res = await getNewReleases({ date: rDate, kind: rKind });
+        setReleaseData({ dates: res.dates || [], items: res.items || [] });
+        if (!rDate && res.date) setReleaseDate(res.date);
+        setData({ results: [], genres: [], total_pages: 1 });
+      } else {
+        const res = await browseCatalog({ source: 'hongguo', category: cat, genre: gen, page: pg });
+        setData(res);
+        setHeroIndex(0);
+      }
     } catch (err) {
       setError(String(err?.message || err));
       setData({ results: [], genres: [], total_pages: 1 });
@@ -42,10 +57,16 @@ export default function BrowsePage({ onSelectDrama, favoriteIds, onToggleFavorit
   }, []);
 
   useEffect(() => {
-    load(category, genre, page);
-  }, [category, genre, page, refreshSignal, load]);
+    load(category, genre, page, releaseDate, releaseKind);
+  }, [category, genre, page, releaseDate, releaseKind, refreshSignal, load]);
 
-  const showHero = !loading && page === 1 && (data.results?.length || 0) >= 3;
+  const handleReserveToggle = (item) => {
+    const { list } = toggleReservation(item);
+    setReservedIds(new Set(list.map((r) => r.series_id)));
+  };
+
+  const isCalendar = category === 'new-releases';
+  const showHero = !loading && !isCalendar && page === 1 && (data.results?.length || 0) >= 3;
   const heroItems = showHero ? data.results.slice(0, 3) : [];
   const gridItems = showHero ? data.results.slice(3) : (data.results || []);
   const activeHero = heroItems[heroIndex % Math.max(1, heroItems.length)] || null;
@@ -244,8 +265,89 @@ export default function BrowsePage({ onSelectDrama, favoriteIds, onToggleFavorit
         </div>
       )}
 
+      {/* 上新日历日期与类型筛选 */}
+      {isCalendar && (
+        <div className="space-y-3 rounded-xl border border-border/70 bg-card/60 p-4">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <CalendarDays className="mr-1 h-4 w-4 text-primary" />
+            {(releaseData.dates || []).map((d) => {
+              const active = releaseDate === d;
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setReleaseDate(d)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors ${
+                    active ? 'bg-primary text-primary-foreground' : 'bg-secondary/70 text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {d.slice(5)}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: 'all', label: '全部类型' },
+              { id: 'real', label: '真人剧' },
+              { id: 'comic', label: '漫剧 / AI 剧' },
+            ].map((k) => (
+              <button
+                key={k.id}
+                type="button"
+                onClick={() => setReleaseKind(k.id)}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                  releaseKind === k.id
+                    ? 'bg-foreground text-background'
+                    : 'bg-secondary/60 text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {k.label}
+              </button>
+            ))}
+          </div>
+          {!loading && releaseData.items?.length > 0 && (
+            <div className="grid grid-cols-2 gap-x-4 gap-y-5 pt-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+              {releaseData.items.map((item) => {
+                const reserved = reservedIds.has(item.series_id);
+                return (
+                  <div key={item.series_id} className="flex flex-col gap-1.5">
+                    <DramaCard
+                      drama={item}
+                      onSelect={onSelectDrama}
+                      isFavorited={favoriteIds.has(item.series_id)}
+                      onToggleFavorite={onToggleFavorite}
+                    />
+                    <div className="flex items-center justify-between gap-1 px-0.5 text-[10px]">
+                      <span className="truncate text-muted-foreground">
+                        {item.online ? '已上线' : item.expected_text || '待上线'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleReserveToggle(item)}
+                        className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 font-medium transition-colors ${
+                          reserved
+                            ? 'bg-emerald-500/15 text-emerald-500'
+                            : 'bg-secondary text-foreground hover:bg-primary hover:text-primary-foreground'
+                        }`}
+                      >
+                        <Bell className="h-2.5 w-2.5" />
+                        {reserved ? '已约' : '预约'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {!loading && (!releaseData.items || releaseData.items.length === 0) && (
+            <div className="py-12 text-center text-xs text-muted-foreground">当前日期与类型暂无上新内容</div>
+          )}
+        </div>
+      )}
+
       {/* 题材筛选 */}
-      {data.genres?.length > 0 && (
+      {!isCalendar && data.genres?.length > 0 && (
         <div className="flex flex-wrap gap-1.5 border-b border-border/60 pb-3">
           <button
             onClick={() => { setGenre(''); setPage(1); }}

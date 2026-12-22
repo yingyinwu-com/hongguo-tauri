@@ -38,8 +38,15 @@ pub struct DiagnosticsReport {
     pub fingerprint: crate::app_search::DeviceFingerprintInfo,
     pub proxy_detected: bool,
     pub proxy_summary: String,
+    pub bypass_proxy_direct: bool,
     pub cache_files: usize,
     pub cache_bytes: u64,
+    pub app_version: String,
+    pub os_info: String,
+    pub gpu_info: String,
+    pub hevc_status: crate::hevc_win::HevcSystemStatus,
+    pub last_playback_error: String,
+    pub diagnostic_text: String,
     pub items: Vec<DiagnosticItem>,
 }
 
@@ -101,6 +108,10 @@ pub async fn run_playback_diagnostics() -> DiagnosticsReport {
     let port = crate::ffmpeg::ensure_local_stream_server();
     let cache = crate::ffmpeg::get_transcode_cache_stats();
     let ffmpeg = crate::ffmpeg::get_ffmpeg_status().await;
+    let hevc = crate::hevc_win::probe_hevc_status().await;
+    let bypass_proxy_direct = crate::ffmpeg::is_bypass_proxy_direct();
+    let last_playback_error = crate::app_playback::get_last_playback_error();
+    let app_version = env!("CARGO_PKG_VERSION").to_string();
 
     let proxy_vars: Vec<&str> = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
         .into_iter()
@@ -159,8 +170,35 @@ pub async fn run_playback_diagnostics() -> DiagnosticsReport {
         latency_ms: 0,
     };
 
+    let hevc_item = DiagnosticItem {
+        id: "hevc".to_string(),
+        label: "系统 HEVC 解码扩展".to_string(),
+        status: if !hevc.supported_os || hevc.free_installed {
+            "ok"
+        } else {
+            "warn"
+        }
+        .to_string(),
+        detail: hevc.status_label.clone(),
+        latency_ms: 0,
+    };
+
+    let direct_item = DiagnosticItem {
+        id: "direct_mode".to_string(),
+        label: "红果直连模式".to_string(),
+        status: if bypass_proxy_direct { "ok" } else { "warn" }.to_string(),
+        detail: if bypass_proxy_direct {
+            "已开启绕过系统代理直连（推荐，降低风控与超时）".to_string()
+        } else {
+            "当前跟随系统代理，若出现播放异常建议开启直连".to_string()
+        },
+        latency_ms: 0,
+    };
+
     let items = vec![
         fp_item,
+        direct_item,
+        hevc_item,
         local_res,
         ffmpeg_item,
         hg_web,
@@ -180,6 +218,16 @@ pub async fn run_playback_diagnostics() -> DiagnosticsReport {
     }
     if proxy_detected && !no_proxy_ok {
         advice.push("检测到代理环境，请确认代理工具未拦截 127.0.0.1 本地回环地址。".to_string());
+    }
+    if hevc.supported_os && !hevc.free_installed {
+        advice.push(if hevc.paid_installed {
+            "检测到系统安装的是付费版 HEVC 扩展，易触发授权校验失败，建议点击「一键修复 HEVC 扩展」换装微软官方免费版。".to_string()
+        } else {
+            "Windows 尚未安装微软免费 HEVC 视频扩展，建议点击「一键安装免费 HEVC 扩展」以获得系统级硬解。".to_string()
+        });
+    }
+    if !bypass_proxy_direct {
+        advice.push("当前未开启「绕过系统代理直连」，如遇红果加载受限或超时，可在偏好设置中重新开启。".to_string());
     }
     if !ffmpeg.available {
         advice.push("遇到有声无画面/黑屏剧集时，请前往「偏好设置」按需下载转码组件并开启自动转码。".to_string());
@@ -201,6 +249,23 @@ pub async fn run_playback_diagnostics() -> DiagnosticsReport {
         _ => "检测到核心播放链路异常，请参考下方建议处理".to_string(),
     };
 
+    let mut diag_lines = vec![
+        format!("Hongguo v{app_version}"),
+        format!("系统: {}", hevc.os_info),
+        format!("显卡: {}", if hevc.gpu_info.is_empty() { "未获取" } else { &hevc.gpu_info }),
+        format!("HEVC 扩展: free={} paid={} ({})", hevc.free_installed, hevc.paid_installed, hevc.status_label),
+        format!("直连绕过代理: {bypass_proxy_direct} | {proxy_summary}"),
+        format!("设备指纹: {} {} ({}) · {}", fp.brand, fp.model, fp.os_version, fp.device_id_masked),
+        format!("缓存: {} 个文件 / {:.1} MB", cache.files, cache.bytes as f64 / 1_048_576.0),
+    ];
+    if !last_playback_error.is_empty() {
+        diag_lines.push(format!("最近播放异常: {last_playback_error}"));
+    }
+    for it in &items {
+        diag_lines.push(format!("- [{}] {}: {} ({}ms)", it.status, it.label, it.detail, it.latency_ms));
+    }
+    let diagnostic_text = diag_lines.join("\n");
+
     DiagnosticsReport {
         checked_at: crate::app_search::now_ms(),
         overall: overall.to_string(),
@@ -209,8 +274,15 @@ pub async fn run_playback_diagnostics() -> DiagnosticsReport {
         fingerprint: fp,
         proxy_detected,
         proxy_summary,
+        bypass_proxy_direct,
         cache_files: cache.files,
         cache_bytes: cache.bytes,
+        app_version,
+        os_info: hevc.os_info.clone(),
+        gpu_info: hevc.gpu_info.clone(),
+        hevc_status: hevc,
+        last_playback_error,
+        diagnostic_text,
         items,
     }
 }

@@ -22,7 +22,7 @@ import {
   PanelLeftOpen,
 } from 'lucide-react';
 import { checkForUpdates, getAccountStatus, refreshAccountProfile } from './lib/api';
-import { getFavorites, getPrefs, markFavoriteSeen, savePrefs, toggleFavorite } from './lib/storage';
+import { getFavorites, getPrefs, getReservations, markFavoriteSeen, savePrefs, toggleFavorite } from './lib/storage';
 import AccountModal from './components/AccountModal.jsx';
 import ContextMenu from './components/ContextMenu.jsx';
 
@@ -108,6 +108,9 @@ export default function App() {
   const [prefs, setPrefs] = useState(() => getPrefs());
   const [selectedDrama, setSelectedDrama] = useState(null);
   const [favorites, setFavorites] = useState(() => getFavorites());
+  const [reservationCount, setReservationCount] = useState(
+    () => getReservations().filter((r) => r.online && !r.seen_online).length
+  );
   const [accountStatus, setAccountStatus] = useState({ signed_in: false, account: null, auth_source: '' });
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -178,8 +181,8 @@ export default function App() {
 
   const favoriteIds = useMemo(() => new Set(favorites.map((item) => item.series_id)), [favorites]);
   const updatedFavCount = useMemo(
-    () => favorites.filter((item) => Number(item.new_episodes) > 0 || item.sequel_hint).length,
-    [favorites]
+    () => favorites.filter((item) => Number(item.new_episodes) > 0 || item.sequel_hint).length + reservationCount,
+    [favorites, reservationCount]
   );
 
   const handleToggleFavorite = (drama) => {
@@ -193,6 +196,7 @@ export default function App() {
 
   const handleDataSynced = useCallback(() => {
     setFavorites(getFavorites());
+    setReservationCount(getReservations().filter((r) => r.online && !r.seen_online).length);
     setSyncVersion((v) => v + 1);
   }, []);
 
@@ -559,6 +563,7 @@ export default function App() {
             onToggleFavorite={handleToggleFavorite}
             onSeriesSeen={handleSeriesSeen}
             onOpenDiagnostics={() => setActiveTab('diagnostics')}
+            onSwitchDrama={(next) => setSelectedDrama(next)}
             onClose={() => setSelectedDrama(null)}
           />
         </Suspense>

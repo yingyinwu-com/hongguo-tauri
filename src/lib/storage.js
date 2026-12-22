@@ -1,8 +1,11 @@
 const HISTORY_KEY = 'hg_tauri_history_v1';
+const HISTORY_HIDDEN_KEY = 'hg_tauri_history_hidden_v1';
 const FAVORITES_KEY = 'hg_tauri_favorites_v1';
+const RESERVATIONS_KEY = 'hg_tauri_reservations_v1';
 const SEARCH_HISTORY_KEY = 'hg_tauri_search_history_v1';
 const PREFS_KEY = 'hg_tauri_prefs_v1';
 const FIT_MODE_KEY = 'hg_tauri_fit_modes_v1';
+const MAX_BACKUP_BYTES = 4 * 1024 * 1024;
 
 export const DEFAULT_PREFS = {
   theme: 'dark', // 'dark' | 'light' | 'ink' | 'system'
@@ -86,6 +89,43 @@ function isValidSeriesId(id) {
   return true;
 }
 
+export function parseSeasonInfo(title) {
+  const t = String(title || '').trim();
+  const cnMap = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+  const m = t.match(/^(.*?)\s*[（(【]?(?:第\s*([一二两三四五六七八九十\d]+)\s*季|season\s*(\d+)|s(\d+)|([2-9]))[）)】]?\s*$/i);
+  if (!m) return { base: t, season: 1, explicit: false };
+  const base = (m[1] || '').replace(/[《》\s]+$/g, '').trim();
+  const rawNum = m[2] || m[3] || m[4] || m[5];
+  const season = cnMap[rawNum] || Number(rawNum) || 1;
+  return { base: base || t, season, explicit: true };
+}
+
+export function isFurtherProgress(candidate, current) {
+  if (!current) return true;
+  const cEp = Number(candidate?.episode_index) || 1;
+  const pEp = Number(current?.episode_index) || 1;
+  if (cEp !== pEp) return cEp > pEp;
+  const cPos = Number(candidate?.position) || 0;
+  const pPos = Number(current?.position) || 0;
+  if (cPos !== pPos) return cPos > pPos;
+  return (Number(candidate?.updated_at) || 0) > (Number(current?.updated_at) || 0);
+}
+
+export function isSeriesCompleted(historyEntry, episodeCount = 0) {
+  const total = Math.max(Number(episodeCount) || 0, Number(historyEntry?.episode_count) || 0);
+  const idx = Number(historyEntry?.episode_index) || 0;
+  return total > 0 && idx >= total;
+}
+
+function getHiddenMap() {
+  const obj = readJson(HISTORY_HIDDEN_KEY, {});
+  return obj && typeof obj === 'object' ? obj : {};
+}
+
+function saveHiddenMap(map) {
+  writeJson(HISTORY_HIDDEN_KEY, map);
+}
+
 export function getWatchHistory() {
   const list = readJson(HISTORY_KEY, []);
   return Array.isArray(list) ? list.filter((item) => isValidSeriesId(item?.series_id)) : [];
@@ -93,13 +133,23 @@ export function getWatchHistory() {
 
 export function saveWatchProgress(entry) {
   if (!isValidSeriesId(entry?.series_id)) return getWatchHistory();
+  const hidden = getHiddenMap();
+  if (hidden[entry.series_id]) {
+    delete hidden[entry.series_id];
+    saveHiddenMap(hidden);
+  }
   const list = getWatchHistory().filter((item) => item.series_id !== entry.series_id);
-  const next = [{ ...entry, updated_at: Date.now() }, ...list].slice(0, 80);
+  const next = [{ ...entry, updated_at: Date.now() }, ...list].slice(0, 120);
   writeJson(HISTORY_KEY, next);
   return next;
 }
 
 export function removeWatchHistory(seriesId) {
+  if (isValidSeriesId(seriesId)) {
+    const hidden = getHiddenMap();
+    hidden[seriesId] = Date.now();
+    saveHiddenMap(hidden);
+  }
   const next = getWatchHistory().filter((item) => item.series_id !== seriesId);
   writeJson(HISTORY_KEY, next);
   return next;
@@ -107,7 +157,50 @@ export function removeWatchHistory(seriesId) {
 
 export function clearWatchHistory() {
   writeJson(HISTORY_KEY, []);
+  saveHiddenMap({});
   return [];
+}
+
+export function getReservations() {
+  const list = readJson(RESERVATIONS_KEY, []);
+  return Array.isArray(list) ? list.filter((item) => isValidSeriesId(item?.series_id)) : [];
+}
+
+export function toggleReservation(item) {
+  const list = getReservations();
+  if (!isValidSeriesId(item?.series_id)) return { list, reserved: false };
+  const exists = list.some((x) => x.series_id === item.series_id);
+  const next = exists
+    ? list.filter((x) => x.series_id !== item.series_id)
+    : [{
+        series_id: String(item.series_id),
+        series_title: item.series_title || `剧集 ${item.series_id}`,
+        cover: item.cover || '',
+        episode_count: Number(item.episode_count) || 0,
+        expected_text: item.expected_text || (item.release_date ? `预计 ${item.release_date} 上线` : '待上线'),
+        online: Boolean(item.online) || Number(item.episode_count) > 0,
+        seen_online: Boolean(item.online),
+        reserved_at: Date.now(),
+        notified_at: item.online ? Date.now() : 0,
+        source: item.source || 'hongguo',
+      }, ...list].slice(0, 300);
+  writeJson(RESERVATIONS_KEY, next);
+  return { list: next, reserved: !exists };
+}
+
+export function updateReservationsList(next) {
+  const cleaned = Array.isArray(next) ? next.filter((x) => isValidSeriesId(x?.series_id)) : [];
+  writeJson(RESERVATIONS_KEY, cleaned);
+  return cleaned;
+}
+
+export function markReservationSeen(seriesId) {
+  const list = getReservations();
+  const next = list.map((x) =>
+    x.series_id === seriesId ? { ...x, seen_online: true } : x
+  );
+  writeJson(RESERVATIONS_KEY, next);
+  return next;
 }
 
 export function getFavorites() {
@@ -207,46 +300,237 @@ export function mergeCloudFavorites(cloudItems = []) {
 
 export function mergeCloudHistory(cloudItems = []) {
   const local = getWatchHistory();
+  const hidden = getHiddenMap();
   const byId = new Map(local.map((item) => [String(item.series_id), { ...item }]));
   let added = 0;
   let updated = 0;
+  let hiddenChanged = false;
   for (const row of cloudItems) {
     const sid = String(row?.series_id || '').trim();
-    if (!sid) continue;
+    if (!isValidSeriesId(sid)) continue;
     const rowTime = Number(row.updated_at) || Date.now();
+    const goneAt = Number(hidden[sid]) || 0;
+    if (goneAt > 0 && rowTime <= goneAt) {
+      // 尊重本地已删除墓碑，避免旧进度复活
+      continue;
+    }
+    const candidate = {
+      series_id: sid,
+      series_title: row.series_title || `剧集 ${sid}`,
+      cover: row.cover || '',
+      episode_count: Number(row.episode_count) || 0,
+      episode_index: Number(row.episode_index) || 1,
+      vid: String(row.vid || ''),
+      position: Number(row.position) || 0,
+      updated_at: rowTime,
+      source: row.source || 'hongguo',
+      from_cloud: true,
+    };
     const prev = byId.get(sid);
     if (!prev) {
       added += 1;
-      byId.set(sid, {
-        series_id: sid,
-        series_title: row.series_title || `剧集 ${sid}`,
-        cover: row.cover || '',
-        episode_count: Number(row.episode_count) || 0,
-        episode_index: Number(row.episode_index) || 1,
-        vid: String(row.vid || ''),
-        position: Number(row.position) || 0,
-        updated_at: rowTime,
-        source: row.source || 'hongguo',
-        from_cloud: true,
-      });
-    } else if (rowTime > (Number(prev.updated_at) || 0)) {
+      byId.set(sid, candidate);
+      if (goneAt > 0) {
+        delete hidden[sid];
+        hiddenChanged = true;
+      }
+    } else if (isFurtherProgress(candidate, prev)) {
       updated += 1;
       byId.set(sid, {
         ...prev,
-        series_title: row.series_title || prev.series_title,
-        cover: row.cover || prev.cover || '',
-        episode_count: Math.max(Number(prev.episode_count) || 0, Number(row.episode_count) || 0),
-        episode_index: Number(row.episode_index) || prev.episode_index || 1,
-        vid: String(row.vid || prev.vid || ''),
-        position: Number(row.position) || 0,
-        updated_at: rowTime,
+        series_title: candidate.series_title || prev.series_title,
+        cover: candidate.cover || prev.cover || '',
+        episode_count: Math.max(Number(prev.episode_count) || 0, candidate.episode_count),
+        episode_index: candidate.episode_index,
+        vid: candidate.vid || prev.vid || '',
+        position: candidate.position,
+        updated_at: Math.max(Number(prev.updated_at) || 0, rowTime),
         from_cloud: true,
       });
     }
   }
+  if (hiddenChanged) saveHiddenMap(hidden);
   const next = [...byId.values()]
     .sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0))
     .slice(0, 120);
   writeJson(HISTORY_KEY, next);
   return { list: next, added, updated };
+}
+
+/** 导出追剧收藏、观看进度、预约与删除墓碑的 JSON 备份（兼容跨设备免登录迁移）。 */
+export function exportWatchBackup() {
+  const payload = {
+    kind: 'hongguo-tauri-backup',
+    version: 1,
+    exported_at: new Date().toISOString(),
+    favorites: getFavorites(),
+    history: getWatchHistory(),
+    reservations: getReservations(),
+    hidden: getHiddenMap(),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+/** 导入 JSON 备份（兼容 `hongguo-tauri-backup` 与 `mydouyin-hongguo-history`），遵守最靠前进度优先与墓碑规则。 */
+export function importWatchBackup(rawText) {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    throw new Error('备份内容为空');
+  }
+  if (rawText.length > MAX_BACKUP_BYTES) {
+    throw new Error('备份文件超过 4 MB 限制');
+  }
+  let doc;
+  try {
+    doc = JSON.parse(rawText);
+  } catch {
+    throw new Error('备份文件不是有效的 JSON 格式');
+  }
+  if (!doc || typeof doc !== 'object') {
+    throw new Error('备份格式无效');
+  }
+  const kind = String(doc.kind || '');
+  if (kind !== 'hongguo-tauri-backup' && kind !== 'mydouyin-hongguo-history') {
+    throw new Error('不支持的备份文件类型');
+  }
+  if (Number(doc.version) > 1) {
+    throw new Error('备份来自更新的版本，请先升级应用');
+  }
+
+  let favAdded = 0;
+  let resAdded = 0;
+  let added = 0;
+  let updated = 0;
+  let skipped = 0;
+
+  const hidden = getHiddenMap();
+  const inHidden = doc.hidden && typeof doc.hidden === 'object' ? doc.hidden : {};
+  for (const [k, v] of Object.entries(inHidden)) {
+    const ts = Number(v) || 0;
+    if (isValidSeriesId(k) && ts > (Number(hidden[k]) || 0)) {
+      hidden[k] = ts;
+    }
+  }
+
+  // 1. 兼容 MyDouyin `entries` 格式
+  const favInputs = [];
+  const histInputs = [];
+  if (kind === 'mydouyin-hongguo-history' && Array.isArray(doc.entries)) {
+    for (const e of doc.entries) {
+      const sid = String(e?.series_id || '').trim();
+      if (!isValidSeriesId(sid)) {
+        skipped += 1;
+        continue;
+      }
+      const uAt = e.updated_at ? Date.parse(e.updated_at) || Date.now() : Date.now();
+      if (e.favorited) {
+        favInputs.push({
+          series_id: sid,
+          series_title: e.title || `剧集 ${sid}`,
+          cover: e.cover_url || '',
+          episode_count: Number(e.episode_count) || 0,
+          saved_at: e.favorited_at ? Date.parse(e.favorited_at) || uAt : uAt,
+          source: 'hongguo',
+        });
+      }
+      if (Number(e.episode_index) > 0) {
+        histInputs.push({
+          series_id: sid,
+          series_title: e.title || `剧集 ${sid}`,
+          cover: e.cover_url || '',
+          episode_count: Number(e.episode_count) || 0,
+          episode_index: Number(e.episode_index) || 1,
+          position: Number(e.position_sec || e.position || 0),
+          updated_at: uAt,
+          source: 'hongguo',
+        });
+      }
+    }
+  } else {
+    if (Array.isArray(doc.favorites)) favInputs.push(...doc.favorites);
+    if (Array.isArray(doc.history)) histInputs.push(...doc.history);
+  }
+
+  // 2. 合并收藏
+  const favById = new Map(getFavorites().map((x) => [String(x.series_id), { ...x }]));
+  for (const f of favInputs) {
+    const sid = String(f?.series_id || '').trim();
+    if (!isValidSeriesId(sid)) continue;
+    if (!favById.has(sid)) {
+      favAdded += 1;
+      favById.set(sid, {
+        ...f,
+        series_id: sid,
+        last_known_count: Number(f.last_known_count ?? f.episode_count ?? 0),
+        new_episodes: Number(f.new_episodes) || 0,
+        sequel_hint: f.sequel_hint || '',
+        saved_at: Number(f.saved_at) || Date.now(),
+      });
+    } else {
+      const prev = favById.get(sid);
+      favById.set(sid, {
+        ...prev,
+        series_title: prev.series_title || f.series_title,
+        cover: prev.cover || f.cover || '',
+        episode_count: Math.max(Number(prev.episode_count) || 0, Number(f.episode_count) || 0),
+      });
+    }
+  }
+  const nextFavs = [...favById.values()]
+    .sort((a, b) => (Number(b.saved_at) || 0) - (Number(a.saved_at) || 0))
+    .slice(0, 300);
+  writeJson(FAVORITES_KEY, nextFavs);
+
+  // 3. 合并历史（最靠前进度优先 + 墓碑过滤）
+  const histById = new Map(getWatchHistory().map((x) => [String(x.series_id), { ...x }]));
+  for (const h of histInputs) {
+    const sid = String(h?.series_id || '').trim();
+    if (!isValidSeriesId(sid)) {
+      skipped += 1;
+      continue;
+    }
+    const rowTime = Number(h.updated_at) || Date.now();
+    const goneAt = Number(hidden[sid]) || 0;
+    if (goneAt > 0 && rowTime <= goneAt) {
+      skipped += 1;
+      continue;
+    }
+    const prev = histById.get(sid);
+    if (!prev) {
+      added += 1;
+      histById.set(sid, { ...h, series_id: sid, updated_at: rowTime });
+      if (goneAt > 0) delete hidden[sid];
+    } else if (isFurtherProgress(h, prev)) {
+      updated += 1;
+      histById.set(sid, {
+        ...prev,
+        ...h,
+        series_id: sid,
+        episode_count: Math.max(Number(prev.episode_count) || 0, Number(h.episode_count) || 0),
+        updated_at: Math.max(Number(prev.updated_at) || 0, rowTime),
+      });
+    } else {
+      skipped += 1;
+    }
+  }
+  saveHiddenMap(hidden);
+  const nextHist = [...histById.values()]
+    .sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0))
+    .slice(0, 200);
+  writeJson(HISTORY_KEY, nextHist);
+
+  // 4. 合并预约
+  if (Array.isArray(doc.reservations)) {
+    const resById = new Map(getReservations().map((x) => [String(x.series_id), { ...x }]));
+    for (const r of doc.reservations) {
+      const sid = String(r?.series_id || '').trim();
+      if (!isValidSeriesId(sid)) continue;
+      if (!resById.has(sid)) {
+        resAdded += 1;
+        resById.set(sid, { ...r, series_id: sid });
+      }
+    }
+    writeJson(RESERVATIONS_KEY, [...resById.values()].slice(0, 300));
+  }
+
+  return { added, updated, skipped, favAdded, resAdded, favorites: nextFavs, history: nextHist };
 }

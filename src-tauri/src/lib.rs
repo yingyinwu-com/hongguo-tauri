@@ -3,9 +3,11 @@
 mod account;
 mod app_playback;
 mod app_search;
+mod cenc_stream;
 mod community;
 mod diagnostics;
 mod ffmpeg;
+mod hevc_win;
 mod hongguo;
 mod mp4_decrypt;
 mod multi_source;
@@ -110,6 +112,10 @@ async fn get_play_url(series_id: String, vid: String) -> Result<PlayUrlResponse,
             return Ok(cached);
         }
     }
+    let is_third_party = vid.starts_with("xifan:")
+        || series_id.starts_with("xifan:")
+        || vid.starts_with("hema:")
+        || series_id.starts_with("hema:");
     let raw = if vid.starts_with("xifan:") || series_id.starts_with("xifan:") {
         multi_source::get_xifan_play_url(&vid).await?
     } else if vid.starts_with("hema:") || series_id.starts_with("hema:") {
@@ -121,7 +127,21 @@ async fn get_play_url(series_id: String, vid: String) -> Result<PlayUrlResponse,
             Err(_) => hongguo::fetch_play_url(&series_id, &vid).await?,
         }
     };
-    let prepared = app_playback::prepare_playable_response(raw).await?;
+    let prepared = match app_playback::prepare_playable_response(raw).await {
+        Ok(res) => res,
+        Err(first_err)
+            if !is_third_party && (first_err.contains("403") || first_err.contains("410")) =>
+        {
+            // 片源直链可能临时失效或单节点限流，自动刷新一次直链并重试下载
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let retry_raw = match app_playback::fetch_app_play_url(&vid).await {
+                Ok(res) => res,
+                Err(_) => hongguo::fetch_play_url(&series_id, &vid).await?,
+            };
+            app_playback::prepare_playable_response(retry_raw).await?
+        }
+        Err(e) => return Err(e),
+    };
     if !prepared.has_spade_a {
         let mut cache = play_url_cache().lock().await;
         if cache.len() >= MAX_CACHE_ENTRIES {
@@ -320,6 +340,49 @@ async fn account_pull_favorites() -> Result<Vec<account::CloudFavoriteItem>, Str
 }
 
 #[tauri::command]
+async fn hevc_status() -> hevc_win::HevcSystemStatus {
+    hevc_win::probe_hevc_status().await
+}
+
+#[tauri::command]
+async fn hevc_install(replace: Option<bool>) -> hevc_win::HevcInstallState {
+    hevc_win::start_hevc_install(replace.unwrap_or(false)).await
+}
+
+#[tauri::command]
+async fn hevc_install_state() -> hevc_win::HevcInstallState {
+    hevc_win::get_hevc_install_state().await
+}
+
+#[tauri::command]
+async fn get_series_seasons(series_id: String, series_title: Option<String>) -> Result<Vec<hongguo::SeasonItem>, String> {
+    app_playback::fetch_series_seasons(&series_id, series_title.as_deref().unwrap_or("")).await
+}
+
+#[tauri::command]
+async fn get_series_related(
+    series_id: String,
+    series_title: Option<String>,
+    author: Option<String>,
+    novel_title: Option<String>,
+    is_comic: Option<bool>,
+) -> hongguo::RelatedWorksResponse {
+    app_playback::fetch_series_related(
+        &series_id,
+        series_title.as_deref().unwrap_or(""),
+        author.as_deref().unwrap_or(""),
+        novel_title.as_deref().unwrap_or(""),
+        is_comic.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn get_new_releases(date: Option<String>, kind: Option<String>) -> Result<hongguo::NewReleaseResponse, String> {
+    app_playback::fetch_new_releases(date.as_deref().unwrap_or(""), kind.as_deref().unwrap_or("all")).await
+}
+
+#[tauri::command]
 async fn account_pull_history() -> Result<Vec<account::CloudHistoryItem>, String> {
     account::account_pull_history().await
 }
@@ -380,6 +443,12 @@ pub fn run() {
             account_sms_verify_mfa,
             account_pull_favorites,
             account_pull_history,
+            hevc_status,
+            hevc_install,
+            hevc_install_state,
+            get_series_seasons,
+            get_series_related,
+            get_new_releases,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

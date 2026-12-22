@@ -346,3 +346,64 @@ export function pullCloudHistory() {
   if (isTauri()) return tauriInvoke('account_pull_history');
   return Promise.reject(new Error('从账号拉取请在桌面客户端使用'));
 }
+
+export function getHevcStatus() {
+  if (isTauri()) return tauriInvoke('hevc_status');
+  return Promise.resolve({
+    supported_os: false,
+    free_installed: false,
+    paid_installed: false,
+    hardware_decode: false,
+    gpu_info: '',
+    os_info: 'Web',
+    status_label: '网页预览模式跳过系统解码器检测',
+    store_url: 'https://apps.microsoft.com/detail/9n4wgh0z6vhq',
+  });
+}
+
+export function installHevcExtension(replace = false) {
+  if (isTauri()) return tauriInvoke('hevc_install', { replace });
+  return Promise.reject(new Error('一键安装微软免费 HEVC 扩展仅支持 Windows 桌面端'));
+}
+
+export function getHevcInstallState() {
+  if (isTauri()) return tauriInvoke('hevc_install_state');
+  return Promise.resolve({ installing: false, progress: 0, status: '', error: '', done: false });
+}
+
+export function getSeriesSeasons(seriesId, seriesTitle = '') {
+  if (isTauri()) return tauriInvoke('get_series_seasons', { seriesId, seriesTitle: seriesTitle || null });
+  return Promise.resolve([]);
+}
+
+export function getSeriesRelated({ seriesId, seriesTitle = '', author = '', novelTitle = '', isComic = false } = {}) {
+  if (isTauri()) {
+    return tauriInvoke('get_series_related', {
+      seriesId,
+      seriesTitle: seriesTitle || null,
+      author: author || null,
+      novelTitle: novelTitle || null,
+      isComic: Boolean(isComic),
+    });
+  }
+  return Promise.resolve({
+    success: true,
+    novel_title: '',
+    novel_book_id: '',
+    seasons: [],
+    adaptations: [],
+    author_works: [],
+    recommends: [],
+  });
+}
+
+export function getNewReleases({ date = '', kind = 'all' } = {}) {
+  if (isTauri()) return tauriInvoke('get_new_releases', { date: date || null, kind });
+  return Promise.resolve({
+    success: true,
+    date: date || '',
+    kind,
+    dates: [],
+    items: [],
+  });
+}

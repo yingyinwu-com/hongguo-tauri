@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Heart, Play, Flame, Copy } from 'lucide-react';
 import { inferDramaSource, SOURCE_NAME_MAP } from '../lib/api';
+import { isCoverBroken, markCoverBroken, markCoverLoaded } from '../lib/coverCache';
 import ContextMenu from './ContextMenu.jsx';
 
 const SOURCE_DOT_STYLE = {
@@ -19,10 +20,10 @@ export default function DramaCard({
 }) {
   const source = inferDramaSource(drama);
   const [menu, setMenu] = useState(null);
-  const [imgError, setImgError] = useState(false);
+  const [imgError, setImgError] = useState(() => isCoverBroken(drama.cover));
 
   useEffect(() => {
-    setImgError(false);
+    setImgError(isCoverBroken(drama.cover));
   }, [drama.cover]);
 
   return (
@@ -44,8 +45,13 @@ export default function DramaCard({
               alt={drama.series_title}
               loading="lazy"
               decoding="async"
+              fetchPriority="low"
               referrerPolicy="no-referrer"
-              onError={() => setImgError(true)}
+              onLoad={() => markCoverLoaded(drama.cover)}
+              onError={() => {
+                markCoverBroken(drama.cover);
+                setImgError(true);
+              }}
               className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.06]"
             />
           ) : (

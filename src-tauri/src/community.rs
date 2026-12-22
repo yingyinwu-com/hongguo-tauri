@@ -21,14 +21,26 @@ const ARGUS_KEY: [u8; 32] = [
 ];
 
 fn http_client() -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        Client::builder()
-            .timeout(Duration::from_secs(12))
-            .gzip(true)
-            .build()
-            .expect("failed to build community http client")
-    })
+    static DIRECT: OnceLock<Client> = OnceLock::new();
+    static SYSTEM: OnceLock<Client> = OnceLock::new();
+    if crate::ffmpeg::is_bypass_proxy_direct() {
+        DIRECT.get_or_init(|| {
+            Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(12))
+                .gzip(true)
+                .build()
+                .expect("failed to build direct community http client")
+        })
+    } else {
+        SYSTEM.get_or_init(|| {
+            Client::builder()
+                .timeout(Duration::from_secs(12))
+                .gzip(true)
+                .build()
+                .expect("failed to build community http client")
+        })
+    }
 }
 
 fn device_identity() -> &'static (String, String) {

@@ -30,9 +30,8 @@ rand = "0.8"
 uuid = { version = "1", features = ["v4"] }
 
 [profile.release]
-# 保留完整符号并避免极致压缩（lto/opt-level="z"/strip），防止火绒等杀软启发式误报
-codegen-units = 16
-lto = false
-opt-level = 3
-panic = "unwind"
-strip = false
+codegen-units = 1
+lto = true
+opt-level = "z"
+panic = "abort"
+strip = true

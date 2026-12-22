@@ -16,6 +16,8 @@ import {
   ArrowUpCircle,
   RefreshCw,
   RotateCcw,
+  Wrench,
+  Upload,
 } from 'lucide-react';
 import {
   APP_VERSION,
@@ -26,13 +28,23 @@ import {
   getAppSettings,
   getCacheStats,
   getFfmpegStatus,
+  getHevcInstallState,
+  getHevcStatus,
   getHotUpdateState,
+  installHevcExtension,
   openExternalUrl,
   saveAppSettings,
   setCustomFfmpegPath,
   startHotUpdate,
 } from '../lib/api';
-import { clearSearchHistory, clearWatchHistory, getPrefs, savePrefs } from '../lib/storage';
+import {
+  clearSearchHistory,
+  clearWatchHistory,
+  exportWatchBackup,
+  getPrefs,
+  importWatchBackup,
+  savePrefs,
+} from '../lib/storage';
 import Select from '../components/Select.jsx';
 
 const SOURCE_LABEL = {
@@ -85,6 +97,11 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
   const [autoTranscodeHevc, setAutoTranscodeHevc] = useState(false);
   const [downloadQuality, setDownloadQuality] = useState('auto');
   const [allowLowerQuality, setAllowLowerQuality] = useState(true);
+  const [bypassProxyDirect, setBypassProxyDirect] = useState(true);
+  const [hevcStatus, setHevcStatus] = useState(null);
+  const [hevcInstalling, setHevcInstalling] = useState(false);
+  const [hevcState, setHevcState] = useState({ progress: 0, status: '', error: '' });
+  const backupInputRef = React.useRef(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -104,11 +121,12 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
 
   const refresh = useCallback(async () => {
     try {
-      const [st, cfg, cache, uState] = await Promise.all([
+      const [st, cfg, cache, uState, sysHevc] = await Promise.all([
         getFfmpegStatus(),
         getAppSettings(),
         getCacheStats().catch(() => ({ files: 0, bytes: 0 })),
         getHotUpdateState().catch(() => ({ status: 'idle', percent: 0 })),
+        getHevcStatus().catch(() => null),
       ]);
       setStatus(st);
       setCustomPath(st.customPath || '');
@@ -116,8 +134,10 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
       setAutoTranscodeHevc(Boolean(cfg.autoTranscodeHevc));
       setDownloadQuality(cfg.downloadQuality || 'auto');
       setAllowLowerQuality(cfg.allowLowerQuality !== false);
+      setBypassProxyDirect(cfg.bypassProxyDirect !== false);
       setCacheStats(cache || { files: 0, bytes: 0 });
       if (uState?.status) setHotState(uState);
+      if (sysHevc) setHevcStatus(sysHevc);
     } catch (err) {
       setError(String(err?.message || err));
     }
@@ -221,6 +241,7 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
         autoTranscodeHevc,
         downloadQuality,
         allowLowerQuality,
+        bypassProxyDirect,
       });
       setNotice('设置已保存');
     } catch (err) {
@@ -235,6 +256,73 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
       const cleared = await clearTranscodeCache();
       setCacheStats({ files: 0, bytes: 0 });
       setNotice(`已清理转码缓存（${cleared?.files || 0} 个文件，释放 ${formatBytes(cleared?.bytes)}）`);
+    } catch (err) {
+      setError(String(err?.message || err));
+    }
+  };
+
+  const handleInstallHevc = async (replace = false) => {
+    if (hevcInstalling) return;
+    setHevcInstalling(true);
+    setError('');
+    setNotice('');
+    setHevcState({ progress: 5, status: replace ? '正在清理旧扩展...' : '正在请求微软免费 HEVC 扩展...', error: '' });
+    try {
+      await installHevcExtension(replace);
+      const timer = setInterval(async () => {
+        try {
+          const next = await getHevcInstallState();
+          setHevcState({ progress: next.progress || 0, status: next.status || '', error: next.error || '' });
+          if (!next.installing) {
+            clearInterval(timer);
+            setHevcInstalling(false);
+            if (next.done) {
+              setNotice('微软免费 HEVC 视频扩展已安装');
+              refresh();
+            } else if (next.error) {
+              setError(next.error);
+            }
+          }
+        } catch (err) {
+          clearInterval(timer);
+          setHevcInstalling(false);
+          setError(String(err?.message || err));
+        }
+      }, 900);
+    } catch (err) {
+      setHevcInstalling(false);
+      setError(String(err?.message || err));
+    }
+  };
+
+  const handleExportBackup = () => {
+    try {
+      const json = exportWatchBackup();
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `hongguo-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setNotice('已导出追剧、观看进度与预约备份 JSON');
+    } catch (err) {
+      setError(String(err?.message || err));
+    }
+  };
+
+  const handleImportBackup = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError('');
+    setNotice('');
+    try {
+      const text = await file.text();
+      const res = importWatchBackup(text);
+      setNotice(`导入完成：收藏 +${res.favAdded} · 进度新增 ${res.added} / 更新 ${res.updated} · 跳过 ${res.skipped}`);
     } catch (err) {
       setError(String(err?.message || err));
     }
@@ -450,6 +538,20 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
         <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border/70 bg-background/40 p-3.5 transition-colors hover:bg-accent/30">
           <input
             type="checkbox"
+            checked={bypassProxyDirect}
+            onChange={(e) => setBypassProxyDirect(e.target.checked)}
+            className="mt-0.5 accent-primary"
+          />
+          <div>
+            <p className="text-xs font-medium">绕过系统代理直连片源（推荐开启）</p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              直接连接国内片源服务，避免系统代理导致加载超时、地区限制或风控拦截；保存后立即生效。
+            </p>
+          </div>
+        </label>
+        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border/70 bg-background/40 p-3.5 transition-colors hover:bg-accent/30">
+          <input
+            type="checkbox"
             checked={autoTranscodeHevc}
             onChange={(e) => setAutoTranscodeHevc(e.target.checked)}
             className="mt-0.5 accent-primary"
@@ -472,6 +574,52 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
           </button>
         </div>
       </section>
+
+      {/* Windows 免费 HEVC 扩展管理 */}
+      {hevcStatus?.supported_os && (
+        <section className="space-y-3 rounded-xl border border-border/70 bg-card/75 p-5 backdrop-blur-md">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-2 text-sm font-semibold">
+                <Wrench className="h-4 w-4 text-emerald-500" />
+                系统高清解码扩展（HEVC / H.265）
+              </h3>
+              <p className="mt-1 text-xs text-muted-foreground">{hevcStatus.status_label}</p>
+              {hevcStatus.gpu_info && (
+                <p className="mt-0.5 text-[11px] text-muted-foreground">显卡：{hevcStatus.gpu_info}</p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {!hevcStatus.free_installed && (
+                <button
+                  type="button"
+                  onClick={() => handleInstallHevc(Boolean(hevcStatus.paid_installed))}
+                  disabled={hevcInstalling}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                >
+                  {hevcInstalling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wrench className="h-3.5 w-3.5" />}
+                  {hevcInstalling ? '安装中...' : hevcStatus.paid_installed ? '一键修复免费版' : '一键安装免费版'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => openExternalUrl(hevcStatus.store_url).catch(() => {})}
+                className="inline-flex h-8 items-center rounded-md border bg-background px-3 text-xs hover:bg-accent"
+              >
+                微软商店页面
+              </button>
+            </div>
+          </div>
+          {(hevcInstalling || hevcState.error || hevcState.status) && (
+            <div className="space-y-1.5 rounded-md bg-muted/40 p-3 text-xs">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                <div className="h-full bg-emerald-500 transition-all" style={{ width: `${hevcState.progress || 0}%` }} />
+              </div>
+              <p className={hevcState.error ? 'text-red-400' : 'text-muted-foreground'}>{hevcState.error || hevcState.status}</p>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* 视频组件管理卡片 */}
       <section className="space-y-4 rounded-xl border border-border/70 bg-card/75 p-5 backdrop-blur-md">
@@ -536,11 +684,28 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
 
       {/* 缓存与本地记录清理 */}
       <section className="space-y-3 rounded-xl border border-border/70 bg-card/75 p-5 backdrop-blur-md">
+        <input ref={backupInputRef} type="file" accept=".json,application/json" onChange={handleImportBackup} className="hidden" />
         <h3 className="flex items-center gap-2 text-sm font-semibold">
           <Trash2 className="h-4 w-4 text-primary" />
-          缓存与数据清理
+          数据备份与缓存清理
         </h3>
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleExportBackup}
+            className="inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-2 text-xs hover:bg-accent"
+          >
+            <Download className="h-3.5 w-3.5 text-primary" />
+            导出追剧与进度备份
+          </button>
+          <button
+            type="button"
+            onClick={() => backupInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-2 text-xs hover:bg-accent"
+          >
+            <Upload className="h-3.5 w-3.5 text-primary" />
+            导入备份（最靠前进度优先）
+          </button>
           <button
             type="button"
             onClick={handleClearTranscode}

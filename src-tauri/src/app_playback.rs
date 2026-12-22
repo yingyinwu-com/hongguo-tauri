@@ -10,7 +10,10 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::app_search::{build_app_ua, get_device_identity, gzip_bytes, md5_bytes, now_ms, python_url_encode, sm3};
-use crate::hongguo::{EpisodeItem, PlayUrlResponse, SeriesDetailResponse};
+use crate::hongguo::{
+    AdaptationItem, DramaItem, EpisodeItem, NewReleaseItem, NewReleaseResponse, PlayUrlResponse,
+    RelatedWorksResponse, SeasonItem, SeriesDetailResponse,
+};
 
 type Aes128CbcNoPad = cbc::Encryptor<aes::Aes128>;
 
@@ -102,25 +105,83 @@ const AES_IV_HEX: &str = "ea180a0336ed352fcd24e4d50018ae54";
 const MAGIC8: [u8; 8] = [0xf2, 0xf7, 0xfc, 0xff, 0xf2, 0xf7, 0xfc, 0xff];
 const TAIL9: [u8; 9] = [0xea, 0xfb, 0x2c, 0xfe, 0x85, 0x68, 0x51, 0x91, 0x54];
 
-fn media_dl_client() -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        Client::builder()
-            .timeout(Duration::from_secs(60))
-            .build()
-            .expect("failed to build media download client")
+fn last_playback_error_store() -> &'static std::sync::RwLock<String> {
+    static ERR: OnceLock<std::sync::RwLock<String>> = OnceLock::new();
+    ERR.get_or_init(|| std::sync::RwLock::new(String::new()))
+}
+
+fn sanitize_error_text(raw: &str) -> String {
+    let re = regex::Regex::new(r#"https?://[^\s"'<>]+"#).unwrap();
+    re.replace_all(raw, |caps: &regex::Captures| {
+        if let Ok(u) = url::Url::parse(&caps[0]) {
+            if let Some(h) = u.host_str() {
+                return format!("{}://{h}/***", u.scheme());
+            }
+        }
+        "***".to_string()
     })
+    .chars()
+    .take(260)
+    .collect()
+}
+
+pub(crate) fn record_last_playback_error(msg: &str) {
+    let cleaned = sanitize_error_text(msg.trim());
+    if let Ok(mut g) = last_playback_error_store().write() {
+        *g = cleaned;
+    }
+}
+
+pub(crate) fn get_last_playback_error() -> String {
+    last_playback_error_store()
+        .read()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+fn media_dl_client() -> &'static Client {
+    static DIRECT: OnceLock<Client> = OnceLock::new();
+    static SYSTEM: OnceLock<Client> = OnceLock::new();
+    if crate::ffmpeg::is_bypass_proxy_direct() {
+        DIRECT.get_or_init(|| {
+            Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(60))
+                .build()
+                .expect("failed to build direct media download client")
+        })
+    } else {
+        SYSTEM.get_or_init(|| {
+            Client::builder()
+                .timeout(Duration::from_secs(60))
+                .build()
+                .expect("failed to build media download client")
+        })
+    }
 }
 
 fn playback_client() -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        Client::builder()
-            .timeout(Duration::from_secs(12))
-            .gzip(true)
-            .build()
-            .expect("failed to build playback http client")
-    })
+    static DIRECT: OnceLock<Client> = OnceLock::new();
+    static SYSTEM: OnceLock<Client> = OnceLock::new();
+    if crate::ffmpeg::is_bypass_proxy_direct() {
+        DIRECT.get_or_init(|| {
+            Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(12))
+                .gzip(true)
+                .build()
+                .expect("failed to build direct playback http client")
+        })
+    } else {
+        SYSTEM.get_or_init(|| {
+            Client::builder()
+                .timeout(Duration::from_secs(12))
+                .gzip(true)
+                .build()
+                .expect("failed to build playback http client")
+        })
+    }
 }
 
 fn put_varint(out: &mut Vec<u8>, mut n: u64) {
@@ -466,37 +527,154 @@ pub async fn fetch_app_episode_list(series_id: &str) -> Result<SeriesDetailRespo
             .unwrap_or("")
             .trim()
             .to_string();
-        let rows = match vd.get("video_list").and_then(|v| v.as_array()) {
-            Some(a) if !a.is_empty() => a,
-            _ => continue,
-        };
-        let mut episodes = Vec::with_capacity(rows.len());
-        for (idx, item) in rows.iter().enumerate() {
-            let vid = match item.get("vid") {
-                Some(Value::String(s)) => s.clone(),
-                Some(Value::Number(n)) => n.to_string(),
-                _ => continue,
-            };
-            let ep_index = item
-                .get("vid_index")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as u32)
-                .unwrap_or((idx + 1) as u32);
-            let ep_cover = item
-                .get("cover_url")
-                .or_else(|| item.get("series_cover"))
-                .and_then(|v| v.as_str())
-                .map(normalize_url)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| cover.clone());
-            episodes.push(EpisodeItem {
-                index: ep_index,
-                vid,
-                title: format!("第 {ep_index} 集"),
-                cover: ep_cover,
-                web_available: Some(true),
-            });
+        let content_type = vd
+            .get("content_type")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let author = vd
+            .get("author")
+            .or_else(|| vd.pointer("/author_info/name"))
+            .or_else(|| vd.pointer("/writer_info/name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let author_id = vd
+            .get("author_id")
+            .or_else(|| vd.pointer("/author_info/user_id"))
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            })
+            .unwrap_or_default();
+        let score = vd
+            .get("score")
+            .or_else(|| vd.get("series_score"))
+            .map(|v| match v {
+                Value::String(s) => s.trim().to_string(),
+                Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            })
+            .unwrap_or_default();
+        let status_text = vd
+            .get("episode_right_text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let is_multi_season = vd
+            .get("is_multi_season")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let season_index = vd
+            .get("season_index")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
+        let album_id = vd
+            .get("album_id")
+            .or_else(|| vd.get("related_album_id"))
+            .or_else(|| vd.get("album_id_str"))
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            })
+            .unwrap_or_default();
+        let related_novel_title = vd
+            .pointer("/related_book/book_name")
+            .or_else(|| vd.pointer("/book_info/book_name"))
+            .or_else(|| vd.get("related_book_name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let related_novel_book_id = vd
+            .pointer("/related_book/book_id")
+            .or_else(|| vd.pointer("/book_info/book_id"))
+            .or_else(|| vd.get("related_book_id"))
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            })
+            .unwrap_or_default();
+        let tags: Vec<String> = vd
+            .get("tags")
+            .or_else(|| vd.get("category_list"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|t| {
+                        t.as_str()
+                            .or_else(|| t.get("name").and_then(|x| x.as_str()))
+                            .map(|s| s.trim().to_string())
+                    })
+                    .filter(|s| !s.is_empty())
+                    .take(6)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let actors: Vec<String> = vd
+            .get("celebrities")
+            .or_else(|| vd.get("actors"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|t| {
+                        t.as_str()
+                            .or_else(|| t.get("name").and_then(|x| x.as_str()))
+                            .map(|s| s.trim().to_string())
+                    })
+                    .filter(|s| !s.is_empty())
+                    .take(8)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut episodes = Vec::new();
+        if let Some(rows) = vd.get("video_list").and_then(|v| v.as_array()) {
+            episodes.reserve(rows.len());
+            for (idx, item) in rows.iter().enumerate() {
+                let vid = match item.get("vid") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(Value::Number(n)) => n.to_string(),
+                    _ => continue,
+                };
+                let ep_index = item
+                    .get("vid_index")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as u32)
+                    .unwrap_or((idx + 1) as u32);
+                let ep_cover = item
+                    .get("cover_url")
+                    .or_else(|| item.get("series_cover"))
+                    .and_then(|v| v.as_str())
+                    .map(normalize_url)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| cover.clone());
+                episodes.push(EpisodeItem {
+                    index: ep_index,
+                    vid,
+                    title: format!("第 {ep_index} 集"),
+                    cover: ep_cover,
+                    web_available: Some(true),
+                });
+            }
         }
+
+        // 合集（content_type == 1003）在 video_detail 常返回全 0 集，补调 album_detail/v1/
+        if episodes.is_empty() && (content_type == 1003 || !album_id.is_empty()) {
+            let target_album = if !album_id.is_empty() && album_id != "0" {
+                album_id.as_str()
+            } else {
+                sid
+            };
+            if let Ok(album_eps) = fetch_album_detail_episodes(target_album, &title, &cover).await {
+                episodes = album_eps;
+            }
+        }
+
         if !episodes.is_empty() {
             let total = episodes.len();
             return Ok(SeriesDetailResponse {
@@ -508,6 +686,18 @@ pub async fn fetch_app_episode_list(series_id: &str) -> Result<SeriesDetailRespo
                 episode_count: total as u32,
                 total,
                 episodes,
+                content_type,
+                author,
+                author_id,
+                score,
+                status_text,
+                is_multi_season,
+                season_index,
+                album_id,
+                related_novel_title,
+                related_novel_book_id,
+                tags,
+                actors,
             });
         }
     }
@@ -810,22 +1000,31 @@ pub async fn fetch_app_play_url_with_pref(vid: &str, pref: &QualityPref) -> Resu
     let mut last_err = String::new();
     for attempt in 0..2 {
         if attempt == 1 {
-            crate::app_search::rotate_profile_and_clear_identity();
-            tokio::time::sleep(Duration::from_millis(260)).await;
+            match crate::app_search::recover_device_identity_with_cooldown().await {
+                Ok(true) => tokio::time::sleep(Duration::from_millis(260)).await,
+                _ => break,
+            }
         }
         match fetch_app_play_url_once(vid, pref).await {
             Ok(res) => return Ok(res),
             Err(e) => {
                 if e.starts_with("STRICT_QUALITY:") {
-                    return Err(e.trim_start_matches("STRICT_QUALITY:").to_string());
+                    let msg = e.trim_start_matches("STRICT_QUALITY:").to_string();
+                    record_last_playback_error(&msg);
+                    return Err(msg);
                 }
                 last_err = e;
             }
         }
     }
     if last_err.starts_with("STRICT_QUALITY:") {
-        Err(last_err.trim_start_matches("STRICT_QUALITY:").to_string())
+        let msg = last_err.trim_start_matches("STRICT_QUALITY:").to_string();
+        record_last_playback_error(&msg);
+        Err(msg)
     } else {
+        if !last_err.is_empty() {
+            record_last_playback_error(&last_err);
+        }
         Err("未获取到该集播放直链，可点击「切换设备指纹」重试；若当前 IP 也同时受限，请稍等片刻或切换网络/代理后再试。".to_string())
     }
 }
@@ -1152,9 +1351,8 @@ async fn download_bytes_fast(
                     }
                 }
             }
-        } else if !probe_resp.status().is_success() {
-            return Err(probe_resp.status());
         }
+        // Range 探测返回非 2xx（如 403/416）时不直接失败，平滑回退到下方单流完整 GET
     }
 
     // 2. 平滑回退：单流完整 GET 下载
@@ -1210,14 +1408,38 @@ pub async fn prepare_playable_response(mut resp: PlayUrlResponse) -> Result<Play
 
         let key = crate::mp4_decrypt::derive_key(&spade)?;
         let referer = if resp.referer.trim().is_empty() {
-            VIDEO_REFERER
+            VIDEO_REFERER.to_string()
         } else {
-            resp.referer.trim()
+            resp.referer.trim().to_string()
         };
         let dl_ua = build_app_ua(&crate::app_search::current_profile(), "71332", true);
+
+        // 优先走流式 CENC Range 实时解密代理（首轮仅探测 512 KiB，零落盘秒开）
+        for ref_try in [referer.as_str(), ""] {
+            if let Ok((stream_url, detected_codec)) = crate::cenc_stream::register_cenc_stream(
+                resp.url.clone(),
+                ref_try.to_string(),
+                dl_ua.clone(),
+                key,
+                media_dl_client(),
+            )
+            .await
+            {
+                if !detected_codec.is_empty() {
+                    resp.codec = detected_codec;
+                }
+                resp.url = stream_url;
+                resp.has_spade_a = false;
+                resp.spade_a = None;
+                resp.local_path = None;
+                return Ok(resp);
+            }
+        }
+
+        // 流式探测不可用时平滑回退：整集并发下载 → 解密 → 落盘缓存
         let mut enc_bytes_opt = None;
         let mut last_status = None;
-        for ref_opt in [Some(referer), None] {
+        for ref_opt in [Some(referer.as_str()), None] {
             match download_bytes_fast(&resp.url, &dl_ua, ref_opt).await {
                 Ok(bytes) => {
                     enc_bytes_opt = Some(bytes);
@@ -1274,4 +1496,562 @@ pub async fn prepare_playable_response(mut resp: PlayUrlResponse) -> Result<Play
         }
     }
     Ok(resp)
+}
+
+/// 剥离括号版本标签、季号与尾缀，得到便于多季/同原著匹配的核心剧名。
+pub(crate) fn core_title(raw: &str) -> String {
+    let mut t = raw.trim().trim_matches(|c| matches!(c, '《' | '》' | '"' | '\'' | '“' | '”' | '‘' | '’')).to_string();
+    static BRACKET_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static SEASON_TAIL_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static VERSION_TAIL_RE: OnceLock<regex::Regex> = OnceLock::new();
+    let bracket_re = BRACKET_RE.get_or_init(|| regex::Regex::new(r"[\(（\[【][^\)）\]】]{1,20}[\)）\]】]").unwrap());
+    let season_re = SEASON_TAIL_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\s*(第\s*[0-9一二三四五六七八九十百两]+\s*[季部期]|season\s*\d+|s\d+|[2-9])\s*$").unwrap()
+    });
+    let version_re = VERSION_TAIL_RE.get_or_init(|| {
+        regex::Regex::new(r"\s*(短剧版|漫剧版|动态漫版|动漫版|真人版|新版|旧版|完整版|精编版|特别篇|番外篇?)\s*$").unwrap()
+    });
+    for _ in 0..4 {
+        let prev = t.clone();
+        t = bracket_re.replace_all(&t, "").trim().to_string();
+        t = season_re.replace_all(&t, "").trim().to_string();
+        t = version_re.replace_all(&t, "").trim().to_string();
+        t = t.trim_matches(|c: char| matches!(c, '《' | '》' | '-' | ':' | '：' | '·' | '—' | ' ')).to_string();
+        if t == prev {
+            break;
+        }
+    }
+    t
+}
+
+fn parse_season_num(title: &str) -> u32 {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)(?:第\s*([0-9一二三四五六七八九十两]+)\s*季|season\s*(\d+)|s(\d+))").unwrap()
+    });
+    let Some(cap) = re.captures(title) else {
+        return 1;
+    };
+    let raw = cap
+        .get(1)
+        .or_else(|| cap.get(2))
+        .or_else(|| cap.get(3))
+        .map(|m| m.as_str())
+        .unwrap_or("1");
+    if let Ok(n) = raw.parse::<u32>() {
+        return n.max(1);
+    }
+    match raw {
+        "一" => 1,
+        "二" | "两" => 2,
+        "三" => 3,
+        "四" => 4,
+        "五" => 5,
+        "六" => 6,
+        "七" => 7,
+        "八" => 8,
+        "九" => 9,
+        "十" => 10,
+        _ => 1,
+    }
+}
+
+fn norm_title_key(raw: &str) -> String {
+    core_title(raw)
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn format_label_for_drama(title: &str, tags: &[String]) -> String {
+    let lower = format!("{} {}", title, tags.join(" ")).to_lowercase();
+    if lower.contains("ai剧") || lower.contains("ai漫") {
+        "AI 剧".to_string()
+    } else if lower.contains("漫剧") || lower.contains("动态漫") || lower.contains("动漫") || lower.contains("动画") {
+        "漫剧".to_string()
+    } else {
+        "真人短剧".to_string()
+    }
+}
+
+/// 合集（content_type == 1003）详情补调 `/novel/player/album_detail/v1/`。
+async fn fetch_album_detail_episodes(
+    album_id: &str,
+    album_title: &str,
+    fallback_cover: &str,
+) -> Result<Vec<EpisodeItem>, String> {
+    let aid_clean = album_id.trim();
+    if aid_clean.is_empty() || !aid_clean.chars().all(|c| c.is_ascii_digit()) {
+        return Err("无效的合集 ID".to_string());
+    }
+    let identity = get_device_identity().await?;
+    let profile = identity.profile;
+    let ua = build_app_ua(&profile, "74532", true);
+    let ticket = now_ms();
+    let ts = ticket / 1000;
+    let query = python_url_encode(&[
+        ("aid", "8662".into()),
+        ("app_name", "novelread".into()),
+        ("version_code", "74532".into()),
+        ("version_name", "7.4.5.32".into()),
+        ("channel", "update_64".into()),
+        ("device_platform", "android".into()),
+        ("device_type", profile.device_model.into()),
+        ("device_brand", profile.device_brand.into()),
+        ("os_version", profile.os_version.into()),
+        ("os_api", profile.os_api.to_string()),
+        ("album_id", aid_clean.to_string()),
+        ("iid", identity.iid.clone()),
+        ("cdid", identity.cdid.clone()),
+        ("device_id", identity.device_id.clone()),
+        ("ts", ts.to_string()),
+        ("_rticket", ticket.to_string()),
+    ]);
+    let argus = sign_argus(&query, "", ts, 8662, &identity.device_id, &identity.iid)?;
+    let ladon = sign_ladon(ts, 8662);
+
+    for host in DETAIL_HOSTS {
+        let url = format!("https://{host}/novel/player/album_detail/v1/?{query}");
+        let Ok(resp) = playback_client()
+            .get(&url)
+            .header("User-Agent", &ua)
+            .header("x-ss-req-ticket", ticket.to_string())
+            .header("sdk-version", "2")
+            .header("x-xs-from-web", "0")
+            .header("passport-sdk-version", "5051452")
+            .header("x-ss-dp", "8662")
+            .header("x-khronos", ts.to_string())
+            .header("x-ladon", &ladon)
+            .header("x-argus", &argus)
+            .send()
+            .await
+        else {
+            continue;
+        };
+        let Ok(raw_text) = resp.text().await else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<Value>(&preserve_large_ids(&raw_text)) else {
+            continue;
+        };
+        let album_val = match parsed.pointer("/data/album_data") {
+            Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+            Some(v) => Some(v.clone()),
+            None => None,
+        };
+        let Some(album_obj) = album_val else {
+            continue;
+        };
+        let Some(videos) = album_obj.get("video_detail_list").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let mut out = Vec::with_capacity(videos.len());
+        for (i, v) in videos.iter().enumerate() {
+            let vid = v
+                .get("series_id_str")
+                .or_else(|| v.get("series_id"))
+                .map(|x| match x {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    _ => String::new(),
+                })
+                .unwrap_or_default();
+            if vid.is_empty() || vid == "0" {
+                continue;
+            }
+            let raw_t = v
+                .get("series_title")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim();
+            let ep_title = if !album_title.is_empty() {
+                let rest = raw_t.strip_prefix(album_title).unwrap_or(raw_t).trim();
+                if rest.is_empty() { raw_t.to_string() } else { rest.to_string() }
+            } else {
+                raw_t.to_string()
+            };
+            let ep_idx = v
+                .pointer("/video_list/0/vid_index")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as u32)
+                .unwrap_or((i + 1) as u32);
+            let ep_cover = v
+                .get("series_cover")
+                .and_then(|x| x.as_str())
+                .map(normalize_url)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| fallback_cover.to_string());
+            out.push(EpisodeItem {
+                index: ep_idx,
+                vid,
+                title: if ep_title.is_empty() {
+                    format!("第 {ep_idx} 集")
+                } else {
+                    ep_title
+                },
+                cover: ep_cover,
+                web_available: Some(true),
+            });
+        }
+        if !out.is_empty() {
+            return Ok(out);
+        }
+    }
+    Err("未获取到合集分集列表".to_string())
+}
+
+/// 获取同一剧集的多季列表：优先调用 `/reading/bookapi/plan/`，未命中时回退搜索核心剧名匹配。
+pub async fn fetch_series_seasons(series_id: &str, series_title: &str) -> Result<Vec<SeasonItem>, String> {
+    let sid = series_id.trim();
+    if sid.is_empty() || sid.starts_with("xifan:") || sid.starts_with("hema:") {
+        return Ok(Vec::new());
+    }
+    if let Ok(identity) = get_device_identity().await {
+        let profile = identity.profile;
+        let ua = build_app_ua(&profile, "74532", true);
+        let ticket = now_ms();
+        let ts = ticket / 1000;
+        let query = python_url_encode(&[
+            ("aid", "8662".into()),
+            ("app_name", "novelread".into()),
+            ("version_code", "74532".into()),
+            ("version_name", "7.4.5.32".into()),
+            ("channel", "update_64".into()),
+            ("device_platform", "android".into()),
+            ("device_type", profile.device_model.into()),
+            ("device_brand", profile.device_brand.into()),
+            ("os_version", profile.os_version.into()),
+            ("os_api", profile.os_api.to_string()),
+            ("series_id", sid.to_string()),
+            ("iid", identity.iid.clone()),
+            ("cdid", identity.cdid.clone()),
+            ("device_id", identity.device_id.clone()),
+            ("ts", ts.to_string()),
+            ("_rticket", ticket.to_string()),
+        ]);
+        if let Ok(argus) = sign_argus(&query, "", ts, 8662, &identity.device_id, &identity.iid) {
+            let ladon = sign_ladon(ts, 8662);
+            let url = format!("https://{}/reading/bookapi/plan/?{query}", DETAIL_HOSTS[0]);
+            if let Ok(resp) = playback_client()
+                .get(&url)
+                .header("User-Agent", &ua)
+                .header("x-ss-req-ticket", ticket.to_string())
+                .header("sdk-version", "2")
+                .header("x-xs-from-web", "0")
+                .header("x-ss-dp", "8662")
+                .header("x-khronos", ts.to_string())
+                .header("x-ladon", ladon)
+                .header("x-argus", argus)
+                .send()
+                .await
+            {
+                if let Ok(txt) = resp.text().await {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&preserve_large_ids(&txt)) {
+                        let mut seasons = Vec::new();
+                        if let Some(arr) = parsed.get("data").and_then(|v| v.as_array()) {
+                            for blk in arr {
+                                if blk.get("show_type").and_then(|v| v.as_i64()) != Some(547) {
+                                    continue;
+                                }
+                                if let Some(vlist) = blk.get("video_data").and_then(|v| v.as_array()) {
+                                    for item in vlist {
+                                        let id = item
+                                            .get("series_id")
+                                            .map(|v| match v {
+                                                Value::String(s) => s.clone(),
+                                                Value::Number(n) => n.to_string(),
+                                                _ => String::new(),
+                                            })
+                                            .unwrap_or_default();
+                                        if id.is_empty() || id == "0" {
+                                            continue;
+                                        }
+                                        let t = item
+                                            .get("title")
+                                            .or_else(|| item.get("series_title"))
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("")
+                                            .trim()
+                                            .to_string();
+                                        let ep_cnt = item
+                                            .get("episode_cnt")
+                                            .and_then(|v| v.as_u64())
+                                            .unwrap_or(0) as u32;
+                                        let s_idx = item
+                                            .get("season_index")
+                                            .and_then(|v| v.as_u64())
+                                            .map(|n| n as u32)
+                                            .unwrap_or_else(|| parse_season_num(&t));
+                                        let cover = item
+                                            .get("series_cover")
+                                            .or_else(|| item.get("cover"))
+                                            .and_then(|v| v.as_str())
+                                            .map(normalize_url)
+                                            .unwrap_or_default();
+                                        seasons.push(SeasonItem {
+                                            current: id == sid,
+                                            upcoming: ep_cnt == 0,
+                                            label: if s_idx > 0 { format!("第 {s_idx} 季") } else { t.clone() },
+                                            series_id: id,
+                                            series_title: t,
+                                            season_index: s_idx,
+                                            episode_count: ep_cnt,
+                                            cover,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        if seasons.len() > 1 {
+                            seasons.sort_by_key(|s| s.season_index);
+                            return Ok(seasons);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 回退：使用核心剧名搜索匹配同系列多季
+    let base = core_title(series_title);
+    let base_key = norm_title_key(&base);
+    if base.chars().count() < 2 || base_key.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Ok(sr) = crate::app_search::search_app(&base, 1, None).await else {
+        return Ok(Vec::new());
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut matched = Vec::new();
+    for item in sr.results {
+        if norm_title_key(&item.series_title) != base_key {
+            continue;
+        }
+        if !seen.insert(item.series_id.clone()) {
+            continue;
+        }
+        let s_idx = parse_season_num(&item.series_title);
+        matched.push(SeasonItem {
+            current: item.series_id == sid,
+            upcoming: item.episode_count == 0,
+            label: format!("第 {s_idx} 季"),
+            series_id: item.series_id,
+            series_title: item.series_title,
+            season_index: s_idx,
+            episode_count: item.episode_count,
+            cover: item.cover,
+        });
+    }
+    if matched.len() <= 1 {
+        return Ok(Vec::new());
+    }
+    matched.sort_by_key(|s| (s.season_index, s.series_title.clone()));
+    Ok(matched)
+}
+
+/// 并发聚合多季、同原著/同核心名改编、同作者作品与同类推荐。单路失败静默降级。
+pub async fn fetch_series_related(
+    series_id: &str,
+    series_title: &str,
+    author: &str,
+    novel_title: &str,
+    is_comic: bool,
+) -> RelatedWorksResponse {
+    let sid = series_id.trim().to_string();
+    let base = core_title(series_title);
+    let base_key = norm_title_key(&base);
+    let novel_clean = novel_title.trim().to_string();
+    let novel_key = norm_title_key(&novel_clean);
+    let author_clean = author.trim().to_string();
+    let rec_category = if is_comic { "comic-drama" } else { "hot-drama" };
+
+    let seasons_fut = fetch_series_seasons(&sid, series_title);
+    let adapt_query = if !novel_clean.is_empty() {
+        novel_clean.clone()
+    } else {
+        base.clone()
+    };
+    let adapt_fut = async {
+        if adapt_query.chars().count() < 2 {
+            return Vec::new();
+        }
+        crate::app_search::search_app(&adapt_query, 1, None)
+            .await
+            .map(|r| r.results)
+            .unwrap_or_default()
+    };
+    let author_fut = async {
+        if author_clean.chars().count() < 2 {
+            return Vec::new();
+        }
+        crate::app_search::search_app(&author_clean, 1, None)
+            .await
+            .map(|r| r.results)
+            .unwrap_or_default()
+    };
+    let rec_fut = async {
+        crate::hongguo::browse_list(rec_category, "", 1)
+            .await
+            .map(|r| r.results)
+            .unwrap_or_default()
+    };
+
+    let (seasons_res, adapt_raw, author_raw, rec_raw) =
+        tokio::join!(seasons_fut, adapt_fut, author_fut, rec_fut);
+    let seasons = seasons_res.unwrap_or_default();
+
+    let mut seen_adapt = std::collections::HashSet::new();
+    let mut adaptations = Vec::new();
+    for s in &seasons {
+        if seen_adapt.insert(s.series_id.clone()) {
+            adaptations.push(AdaptationItem {
+                series_id: s.series_id.clone(),
+                series_title: s.series_title.clone(),
+                cover: s.cover.clone(),
+                episode_count: s.episode_count,
+                format_label: if is_comic { "漫剧".to_string() } else { "真人短剧".to_string() },
+                kind: "season".to_string(),
+                heat: String::new(),
+                current: s.series_id == sid,
+                source: Some("hongguo".to_string()),
+            });
+        }
+    }
+    for item in adapt_raw {
+        if !seen_adapt.insert(item.series_id.clone()) {
+            continue;
+        }
+        let ck = norm_title_key(&item.series_title);
+        let matches_novel = !novel_key.is_empty() && (ck == novel_key || ck.contains(&novel_key) || novel_key.contains(&ck));
+        let matches_base = !base_key.is_empty() && ck == base_key;
+        if !matches_novel && !matches_base {
+            continue;
+        }
+        adaptations.push(AdaptationItem {
+            series_id: item.series_id.clone(),
+            series_title: item.series_title.clone(),
+            cover: item.cover,
+            episode_count: item.episode_count,
+            format_label: format_label_for_drama(&item.series_title, &item.tags),
+            kind: if matches_novel { "same_novel" } else { "same_title" }.to_string(),
+            heat: item.heat,
+            current: item.series_id == sid,
+            source: Some("hongguo".to_string()),
+        });
+    }
+
+    let author_works: Vec<DramaItem> = author_raw
+        .into_iter()
+        .filter(|item| item.series_id != sid && !seen_adapt.contains(&item.series_id))
+        .take(10)
+        .collect();
+
+    let recommends: Vec<DramaItem> = rec_raw
+        .into_iter()
+        .filter(|item| item.series_id != sid && !seen_adapt.contains(&item.series_id))
+        .take(12)
+        .collect();
+
+    RelatedWorksResponse {
+        success: true,
+        novel_title: novel_clean,
+        novel_book_id: String::new(),
+        seasons,
+        adaptations,
+        author_works,
+        recommends,
+    }
+}
+
+fn format_date_yyyymmdd(epoch_secs: u64) -> String {
+    // 东八区北京时间日期
+    let days = ((epoch_secs + 8 * 3600) / 86_400) as i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    if m <= 2 {
+        y += 1;
+    }
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// 获取上新日历（近 7 天日期与按真人剧 / 漫剧筛选的剧集列表）。
+pub async fn fetch_new_releases(date: &str, kind: &str) -> Result<NewReleaseResponse, String> {
+    let now_secs = now_ms() / 1000;
+    let dates: Vec<String> = (0..7u64)
+        .map(|offset| format_date_yyyymmdd(now_secs.saturating_sub(offset * 86_400)))
+        .collect();
+    let active_date = if date.trim().is_empty() {
+        dates[0].clone()
+    } else {
+        date.trim().to_string()
+    };
+    let active_kind = match kind.trim().to_lowercase().as_str() {
+        "real" => "real",
+        "comic" => "comic",
+        _ => "all",
+    };
+
+    let day_offset = dates.iter().position(|d| d == &active_date).unwrap_or(0) as u32;
+    let pg = day_offset + 1;
+
+    let (real_res, comic_res, ai_res) = tokio::join!(
+        crate::hongguo::browse_list("real-drama", "", pg),
+        crate::hongguo::browse_list("comic-drama", "", pg),
+        crate::hongguo::browse_list("ai-drama", "", pg),
+    );
+
+    let mut items = Vec::new();
+    let mut push_group = |res: Result<crate::hongguo::BrowseResponse, String>, k: &str, label: &str| {
+        if active_kind != "all" && active_kind != k {
+            return;
+        }
+        if let Ok(b) = res {
+            for d in b.results.into_iter().take(18) {
+                items.push(NewReleaseItem {
+                    series_id: d.series_id,
+                    series_title: d.series_title,
+                    cover: d.cover,
+                    episode_count: d.episode_count,
+                    episode_label: if !d.episode_label.is_empty() {
+                        d.episode_label
+                    } else {
+                        format!("{label} · {} 集", d.episode_count)
+                    },
+                    tags: d.tags,
+                    heat: d.heat,
+                    kind: k.to_string(),
+                    online: d.episode_count > 0,
+                    expected_text: if d.episode_count > 0 {
+                        format!("{active_date} 上新")
+                    } else {
+                        format!("预计 {active_date} 上线")
+                    },
+                    release_date: active_date.clone(),
+                    source: d.source.or_else(|| Some("hongguo".to_string())),
+                });
+            }
+        }
+    };
+
+    push_group(real_res, "real", "真人剧");
+    push_group(comic_res, "comic", "漫剧");
+    if active_kind == "all" || active_kind == "comic" {
+        push_group(ai_res, "ai", "AI 剧");
+    }
+
+    Ok(NewReleaseResponse {
+        success: true,
+        date: active_date,
+        kind: active_kind.to_string(),
+        dates,
+        items,
+    })
 }

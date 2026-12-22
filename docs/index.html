@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark light">
+  <title>红果短剧极速版 — 轻量跨平台短剧播放器</title>
+  <meta name="description" content="轻量跨平台短剧播放器，支持 Windows / macOS / Linux / Android / iOS。免登录即开即看，流式秒开、高清硬解、多季连播、上新日历与离线下载。">
+  <style>
+    :root {
+      --bg: #0c0d12;
+      --card: rgba(255, 255, 255, 0.05);
+      --border: rgba(255, 255, 255, 0.1);
+      --fg: #f4f4f5;
+      --muted: #a1a1aa;
+      --accent: #f43f5e;
+      --accent-2: #fb923c;
+    }
+    html.light {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --fg: #0f172a;
+      --muted: #475569;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 28px 20px 64px; }
+    header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 56px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
+    .logo {
+      width: 34px; height: 34px; border-radius: 10px;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      display: grid; place-items: center; color: #fff; font-size: 14px;
+    }
+    .theme-btn {
+      border: 1px solid var(--border); background: var(--card); color: var(--fg);
+      padding: 6px 14px; border-radius: 999px; font-size: 12px; cursor: pointer;
+    }
+    .hero { text-align: center; padding: 24px 0 48px; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px;
+      border-radius: 999px; border: 1px solid var(--border); background: var(--card);
+      font-size: 12px; color: var(--muted); margin-bottom: 20px;
+    }
+    h1 { font-size: clamp(32px, 5vw, 52px); line-height: 1.15; letter-spacing: -0.02em; margin-bottom: 16px; }
+    .grad {
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .sub { max-width: 640px; margin: 0 auto 28px; color: var(--muted); font-size: 15px; }
+    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 12px 24px; border-radius: 12px; text-decoration: none;
+      font-weight: 600; font-size: 14px; border: 1px solid var(--border);
+      transition: transform 0.15s ease, opacity 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-1px); opacity: 0.95; }
+    .btn-primary {
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+      color: #fff; border: none; box-shadow: 0 10px 28px rgba(244, 63, 94, 0.25);
+    }
+    .btn-ghost { background: var(--card); color: var(--fg); }
+    .features {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 16px; margin: 40px 0 48px;
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 16px; padding: 20px;
+    }
+    .card h3 { font-size: 15px; margin-bottom: 6px; }
+    .card p { font-size: 13px; color: var(--muted); }
+    .dl-section h2 { font-size: 20px; margin-bottom: 16px; text-align: center; }
+    .dl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+    .dl-item {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 16px; border-radius: 12px; background: var(--card);
+      border: 1px solid var(--border); text-decoration: none; color: var(--fg);
+      font-size: 13px;
+    }
+    .dl-item small { display: block; color: var(--muted); font-size: 11px; }
+    .dl-item:hover { border-color: var(--accent); }
+    footer { text-align: center; margin-top: 56px; color: var(--muted); font-size: 12px; }
+    footer a { color: var(--fg); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="logo">▶</div>
+        <span>红果短剧极速版</span>
+      </div>
+      <button type="button" class="theme-btn" id="themeBtn">切换主题</button>
+    </header>
+
+    <section class="hero">
+      <div class="badge" id="verBadge">当前版本：v0.2.9 · 免费开源</div>
+      <h1>轻快纯净的<span class="grad">跨平台短剧播放器</span></h1>
+      <p class="sub">覆盖 Windows / macOS / Linux / Android / iOS。免登录即开即看，流式秒开不占磁盘、自动硬解兼容优化、多季连播与上新预约，追剧更省心。</p>
+      <div class="cta-row">
+        <a class="btn btn-primary" id="primaryDl" href="https://github.com/yingyinwu-com/hongguo-tauri/releases/latest">立即下载最新版本</a>
+        <a class="btn btn-ghost" href="https://github.com/yingyinwu-com/hongguo-tauri" target="_blank" rel="noopener">查看开源仓库</a>
+      </div>
+    </section>
+
+    <section class="features">
+      <div class="card">
+        <h3>流式秒开与高清硬解</h3>
+        <p>边下边播零等待，减少磁盘缓存占用；自动优化高清视频兼容性，支持一键安装微软官方免费解码扩展。</p>
+      </div>
+      <div class="card">
+        <h3>多季连播与原著联动</h3>
+        <p>播完本季自动衔接已上线下一季；简介页直达同原著改编作品（真人/漫剧切换）与作者其他剧集。</p>
+      </div>
+      <div class="card">
+        <h3>上新日历与追剧预约</h3>
+        <p>按日期与类型浏览近期上新，一键预约待播剧集并检测上线提醒；支持未看完置顶与完播统计。</p>
+      </div>
+      <div class="card">
+        <h3>免登录进度备份迁移</h3>
+        <p>支持导出与导入本地追剧、进度与预约备份文件，自动保留最靠前观看进度，换设备也能无缝续看。</p>
+      </div>
+    </section>
+
+    <section class="dl-section" id="downloads">
+      <h2>全平台下载</h2>
+      <div class="dl-grid" id="dlGrid">
+        <a class="dl-item" href="https://github.com/yingyinwu-com/hongguo-tauri/releases/latest" target="_blank" rel="noopener">
+          <div><strong>Windows 精简便携版</strong><small>免安装绿色版 · 约 5.6 MB</small></div><span>下载 →</span>
+        </a>
+        <a class="dl-item" href="https://github.com/yingyinwu-com/hongguo-tauri/releases/latest" target="_blank" rel="noopener">
+          <div><strong>Windows 兼容版</strong><small>降低杀软误报 · 免安装</small></div><span>下载 →</span>
+        </a>
+        <a class="dl-item" href="https://github.com/yingyinwu-com/hongguo-tauri/releases/latest" target="_blank" rel="noopener">
+          <div><strong>macOS 安装包</strong><small>Apple Silicon / Intel (.dmg)</small></div><span>下载 →</span>
+        </a>
+        <a class="dl-item" href="https://github.com/yingyinwu-com/hongguo-tauri/releases/latest" target="_blank" rel="noopener">
+          <div><strong>Linux 安装包</strong><small>AppImage / .deb</small></div><span>下载 →</span>
+        </a>
+        <a class="dl-item" href="https://github.com/yingyinwu-com/hongguo-tauri/releases/latest" target="_blank" rel="noopener">
+          <div><strong>Android 客户端</strong><small>ARM64 安装包 (.apk)</small></div><span>下载 →</span>
+        </a>
+        <a class="dl-item" href="https://github.com/yingyinwu-com/hongguo-tauri/releases/latest" target="_blank" rel="noopener">
+          <div><strong>iOS 客户端</strong><small>未签名侧载包 (.ipa)</small></div><span>下载 →</span>
+        </a>
+      </div>
+    </section>
+
+    <footer>
+      <p>仅供学习与技术交流使用，请遵守相关平台条款 · <a href="https://github.com/yingyinwu-com/hongguo-tauri/releases/latest" target="_blank" rel="noopener">查看 SHA256 校验与历史版本</a></p>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      var btn = document.getElementById('themeBtn');
+      var saved = '';
+      try { saved = localStorage.getItem('hg_landing_theme') || ''; } catch (_) {}
+      if (saved === 'light') document.documentElement.classList.add('light');
+      btn.addEventListener('click', function () {
+        document.documentElement.classList.toggle('light');
+        try { localStorage.setItem('hg_landing_theme', document.documentElement.classList.contains('light') ? 'light' : 'dark'); } catch (_) {}
+      });
+
+      var ua = navigator.userAgent || '';
+      var isWin = /Windows/i.test(ua);
+      var isMac = /Macintosh|Mac OS/i.test(ua);
+      var isAndroid = /Android/i.test(ua);
+      var isIOS = /iPhone|iPad|iPod/i.test(ua);
+      var primary = document.getElementById('primaryDl');
+
+      fetch('https://api.github.com/repos/yingyinwu-com/hongguo-tauri/releases/latest')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (rel) {
+          if (!rel || !rel.tag_name) return;
+          document.getElementById('verBadge').textContent = '当前版本：' + rel.tag_name + ' · 免费开源';
+          var assets = Array.isArray(rel.assets) ? rel.assets : [];
+          var pick = function (re) { return assets.find(function (a) { return re.test(a.name); }); };
+          var winPortable = pick(/win-x64\.exe$/i);
+          var winCompat = pick(/win-x64-compat\.exe$/i);
+          var macArm = pick(/aarch64\.dmg$/i);
+          var macX64 = pick(/x64\.dmg$/i);
+          var linuxApp = pick(/\.AppImage$/i);
+          var apk = pick(/android-arm64\.apk$/i);
+          var ipa = pick(/ios-unsigned\.ipa$/i);
+          var sha = pick(/SHA256SUMS/i);
+
+          var chosen = isAndroid ? apk : isIOS ? ipa : isMac ? (macArm || macX64) : isWin ? winPortable : linuxApp;
+          if (chosen) {
+            primary.href = chosen.browser_download_url;
+            primary.textContent = '下载 ' + (isAndroid ? 'Android 版' : isIOS ? 'iOS 版' : isMac ? 'macOS 版' : isWin ? 'Windows 便携版' : 'Linux 版') + '（' + rel.tag_name + '）';
+          }
+
+          var entries = [
+            { title: 'Windows 精简便携版', desc: winPortable ? winPortable.name : '免安装绿色版', asset: winPortable },
+            { title: 'Windows 兼容版', desc: winCompat ? winCompat.name : '降低杀软误报', asset: winCompat },
+            { title: 'macOS (Apple Silicon)', desc: macArm ? macArm.name : 'M 系列芯片 .dmg', asset: macArm },
+            { title: 'macOS (Intel)', desc: macX64 ? macX64.name : 'Intel 芯片 .dmg', asset: macX64 },
+            { title: 'Linux (AppImage)', desc: linuxApp ? linuxApp.name : '免安装通用包', asset: linuxApp },
+            { title: 'Android (ARM64)', desc: apk ? apk.name : '手机/平板 .apk', asset: apk },
+            { title: 'iOS (未签名)', desc: ipa ? ipa.name : '侧载安装 .ipa', asset: ipa },
+            { title: 'SHA256 校验文件', desc: sha ? sha.name : '完整性校验', asset: sha },
+          ].filter(function (e) { return Boolean(e.asset); });
+
+          if (entries.length > 0) {
+            var grid = document.getElementById('dlGrid');
+            grid.innerHTML = entries.map(function (e) {
+              return '<a class="dl-item" href="' + e.asset.browser_download_url + '"><div><strong>' + e.title + '</strong><small>' + e.desc + '</small></div><span>下载 →</span></a>';
+            }).join('');
+          }
+        })
+        .catch(function () {});
+    })();
+  </script>
+</body>
+</html>

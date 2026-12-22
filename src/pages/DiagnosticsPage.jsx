@@ -10,8 +10,17 @@ import {
   Loader2,
   Wifi,
   ShieldAlert,
+  Copy,
+  Wrench,
 } from 'lucide-react';
-import { clearAllMediaCache, rotateDeviceFingerprint, runPlaybackDiagnostics } from '../lib/api';
+import {
+  clearAllMediaCache,
+  getHevcInstallState,
+  installHevcExtension,
+  openExternalUrl,
+  rotateDeviceFingerprint,
+  runPlaybackDiagnostics,
+} from '../lib/api';
 
 function formatBytes(n) {
   const v = Number(n) || 0;
@@ -42,6 +51,8 @@ export default function DiagnosticsPage() {
   const [loading, setLoading] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [hevcInstalling, setHevcInstalling] = useState(false);
+  const [hevcDlState, setHevcDlState] = useState({ progress: 0, status: '', error: '' });
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -94,6 +105,50 @@ export default function DiagnosticsPage() {
     }
   };
 
+  const handleCopyDiag = async () => {
+    if (!report?.diagnostic_text) return;
+    try {
+      await navigator.clipboard.writeText(report.diagnostic_text);
+      setNotice('已复制完整诊断信息到剪贴板');
+    } catch {
+      setError('复制失败，请手动选中复制');
+    }
+  };
+
+  const handleInstallHevc = async (replace = false) => {
+    if (hevcInstalling) return;
+    setHevcInstalling(true);
+    setError('');
+    setNotice('');
+    setHevcDlState({ progress: 5, status: replace ? '正在清理旧扩展...' : '正在请求微软免费 HEVC 扩展...', error: '' });
+    try {
+      await installHevcExtension(replace);
+      const timer = setInterval(async () => {
+        try {
+          const st = await getHevcInstallState();
+          setHevcDlState({ progress: st.progress || 0, status: st.status || '', error: st.error || '' });
+          if (!st.installing) {
+            clearInterval(timer);
+            setHevcInstalling(false);
+            if (st.done) {
+              setNotice('微软免费 HEVC 视频扩展安装完成');
+              await runCheck();
+            } else if (st.error) {
+              setError(st.error);
+            }
+          }
+        } catch (err) {
+          clearInterval(timer);
+          setHevcInstalling(false);
+          setError(String(err?.message || err));
+        }
+      }, 900);
+    } catch (err) {
+      setHevcInstalling(false);
+      setError(String(err?.message || err));
+    }
+  };
+
   const overallMeta = STATUS_STYLE[report?.overall || 'warn'] || STATUS_STYLE.warn;
   const OverallIcon = overallMeta.icon;
 
@@ -107,6 +162,16 @@ export default function DiagnosticsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {report?.diagnostic_text && (
+            <button
+              type="button"
+              onClick={handleCopyDiag}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-card px-3 text-xs font-medium hover:bg-accent"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              复制诊断信息
+            </button>
+          )}
           <button
             type="button"
             onClick={handleRotate}
@@ -163,6 +228,11 @@ export default function DiagnosticsPage() {
                   <Wifi className="h-3 w-3" />
                   <span>{report.proxy_summary}</span>
                 </p>
+                {report.last_playback_error && (
+                  <p className="mt-1 break-all text-[11px] text-amber-500">
+                    最近异常：{report.last_playback_error}
+                  </p>
+                )}
               </div>
             </div>
             <div className="text-right text-xs text-muted-foreground">
@@ -170,6 +240,46 @@ export default function DiagnosticsPage() {
               <div className="mt-0.5">占用空间：{formatBytes(report.cache_bytes)}</div>
             </div>
           </section>
+
+          {report.hevc_status?.supported_os && !report.hevc_status?.free_installed && (
+            <section className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="flex items-center gap-2 text-sm font-semibold text-emerald-600 dark:text-emerald-400">
+                    <Wrench className="h-4 w-4" />
+                    {report.hevc_status.paid_installed ? '检测到付费版 HEVC 扩展冲突' : '推荐安装微软免费 HEVC 视频扩展'}
+                  </h3>
+                  <p className="mt-1 text-xs text-muted-foreground">{report.hevc_status.status_label}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleInstallHevc(Boolean(report.hevc_status.paid_installed))}
+                    disabled={hevcInstalling}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                  >
+                    {hevcInstalling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wrench className="h-3.5 w-3.5" />}
+                    {hevcInstalling ? '正在安装...' : report.hevc_status.paid_installed ? '一键修复 HEVC 扩展' : '一键安装免费 HEVC 扩展'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl(report.hevc_status.store_url).catch(() => {})}
+                    className="inline-flex h-8 items-center rounded-md border bg-card px-2.5 text-xs hover:bg-accent"
+                  >
+                    商店页面
+                  </button>
+                </div>
+              </div>
+              {(hevcInstalling || hevcDlState.status) && (
+                <div className="space-y-1.5 text-xs">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div className="h-full bg-emerald-500 transition-all" style={{ width: `${hevcDlState.progress || 0}%` }} />
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">{hevcDlState.status}</p>
+                </div>
+              )}
+            </section>
+          )}
 
           <section className="space-y-3 rounded-xl border border-border/70 bg-card/75 p-5 backdrop-blur-md">
             <h3 className="flex items-center gap-2 text-sm font-semibold">

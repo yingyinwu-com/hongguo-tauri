@@ -271,6 +271,18 @@ pub async fn get_xifan_detail(series_id: &str) -> Result<SeriesDetailResponse, S
         episode_count: total as u32,
         total,
         episodes,
+        content_type: 0,
+        author: String::new(),
+        author_id: String::new(),
+        score: String::new(),
+        status_text: String::new(),
+        is_multi_season: false,
+        season_index: 0,
+        album_id: String::new(),
+        related_novel_title: String::new(),
+        related_novel_book_id: String::new(),
+        tags: Vec::new(),
+        actors: Vec::new(),
     })
 }
 
@@ -545,6 +557,18 @@ pub async fn get_hema_detail(series_id: &str) -> Result<SeriesDetailResponse, St
         episode_count: total as u32,
         total,
         episodes,
+        content_type: 0,
+        author: String::new(),
+        author_id: String::new(),
+        score: String::new(),
+        status_text: String::new(),
+        is_multi_season: false,
+        season_index: 0,
+        album_id: String::new(),
+        related_novel_title: String::new(),
+        related_novel_book_id: String::new(),
+        tags: Vec::new(),
+        actors: Vec::new(),
     })
 }
 
