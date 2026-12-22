@@ -1,6 +1,6 @@
 [package]
 name = "hongguo"
-version = "0.2.9"
+version = "1.0.0"
 description = "红果短剧极速桌面版"
 edition = "2021"
 

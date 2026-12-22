@@ -1,13 +1,13 @@
 {
-  "version": "0.2.9",
-  "published_at": "2026-12-22T08:43:00+08:00",
-  "notes": "1. 新增 Windows 过火绒兼容版（hongguo_0.2.9_win-x64-compat.exe，保留完整符号、默认不内置 FFmpeg），保留原有精简便携版与全部安装包；\n2. 修复安卓/iOS 移动端误弹「需要兼容转码 · 一键下载 FFmpeg」提示并隐藏桌面端转码与置顶按钮；\n3. 桌面端 HEVC 黑屏检测延迟放宽至 1500ms，减少起播误判；\n4. 桌面端 app_base_dir 改为固定指向程序所在目录，并支持自动识别同目录 ffmpeg.exe。",
-  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v0.2.9",
-  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.9/hongguo_0.2.9_win-x64.exe",
+  "version": "1.0.0",
+  "published_at": "2026-12-23T04:50:00+08:00",
+  "notes": "1. 新增流式 CENC Range 实时解密代理（首轮 512 KiB 探测、零落盘秒开、断流最多 3 次自动续传）；\n2. 新增 HEVC Level 6.2 → 5.1 降级（改善部分 AMD 显卡硬解拒绝问题）与 Windows 免费 HEVC 扩展精确检测及一键安装/修复；\n3. 新增绕过系统代理直连开关（默认开启）与匿名设备风控 30 秒冷却 + 失败自动回滚保护；\n4. 升级 PUGC 合集解析、多季切换与跨季自动连播、同原著改编/作者作品/同类推荐、上新日历与预约上线检测；\n5. 新增免登录 JSON 备份导入/导出（最靠前进度优先合并与墓碑防复活）、独立清屏（H 键不隐藏弹幕）、长按 → 临时倍速跨集保持、片头按 ← 回上一集末尾、弹幕时间轴点击跳转、诊断一键复制与 docs/ 静态落地页。",
+  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v1.0.0",
+  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.0/hongguo_1.0.0_win-x64.exe",
   "windows_mirrors": [
-    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.9/hongguo_0.2.9_win-x64.exe",
-    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.9/hongguo_0.2.9_win-x64.exe",
-    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v0.2.9/hongguo_0.2.9_win-x64.exe"
+    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.0/hongguo_1.0.0_win-x64.exe",
+    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.0/hongguo_1.0.0_win-x64.exe",
+    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.0/hongguo_1.0.0_win-x64.exe"
   ],
   "windows_sha256": ""
 }

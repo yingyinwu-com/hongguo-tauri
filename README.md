@@ -17,7 +17,7 @@
 
 ## 下载使用
 
-前往本仓库 **[Releases 发布页](https://github.com/yingyinwu-com/hongguo-tauri/releases/latest)** 获取最新版本（当前 `v0.2.9`）：
+前往本仓库 **[Releases 发布页](https://github.com/yingyinwu-com/hongguo-tauri/releases/latest)** 获取最新版本（当前 `v1.0.0`）：
 
 - **Windows**：
   - `hongguo_<版本>_win-x64.exe`：精简绿色便携版（免安装，约 5.6 MB，支持应用内热更新）。
@@ -29,12 +29,13 @@
 - **Android (ARM64)**：下载 `hongguo_<版本>_android-arm64.apk` 直接安装。
 - **iOS (ARM64)**：下载 `hongguo_<版本>_ios-unsigned.ipa`（无签名 IPA，需使用巨魔或自签工具安装）。
 
-## 最近更新（v0.2.9）
+## 最近更新（v1.0.0）
 
-- 新增 Windows 过火绒兼容版（`win-x64-compat.exe`，保留完整符号、默认不内置 FFmpeg），保留原有精简便携版与全部安装包。
-- 修复安卓/iOS 移动端误弹「需要兼容转码 · 一键下载 FFmpeg」提示并隐藏桌面端转码与置顶按钮。
-- 桌面端 HEVC 黑屏检测延迟放宽至 `1500ms`，减少起播误判。
-- 桌面端 `app_base_dir` 固定指向程序所在目录，支持自动识别同目录 `ffmpeg.exe`。
+- 新增流式 CENC Range 实时解密代理（首轮 512 KiB 探测、零落盘秒开、断流最多 3 次自动续传）并强化 `/proxy` 断流续传。
+- 新增 HEVC Level 6.2 → 5.1 降级（改善部分 AMD 显卡硬解拒绝问题）与 Windows 免费 HEVC 扩展精确检测及一键安装/修复。
+- 新增绕过系统代理直连开关（默认开启，即时生效）与匿名设备风控 30 秒冷却 + 失败自动回滚保护。
+- 升级 PUGC 合集解析、多季切换与跨季自动连播、同原著改编/作者作品/同类推荐、上新日历与预约上线检测。
+- 新增免登录 JSON 备份导入/导出（最靠前进度优先合并与墓碑防复活）、独立清屏（`H` 键不隐藏弹幕）、长按 `→` 临时倍速跨集保持、片头按 `←` 回上一集末尾、弹幕时间轴点击跳转、诊断一键复制与 `docs/` 静态落地页。
 
 ## 本地开发
 
