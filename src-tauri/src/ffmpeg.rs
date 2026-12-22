@@ -28,6 +28,14 @@ pub(crate) fn app_base_dir() -> PathBuf {
     if let Some(dir) = APP_BASE_DIR.get() {
         return dir.clone();
     }
+    #[cfg(not(mobile))]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                return parent.to_path_buf();
+            }
+        }
+    }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
@@ -251,6 +259,20 @@ pub async fn get_ffmpeg_status() -> FfmpegStatus {
         if let Some(hit) = probe_ffmpeg_binary(&managed_str).await {
             found = Some(hit);
             source = "managed";
+        }
+    }
+    if found.is_none() {
+        let sidecar = app_base_dir().join(if cfg!(target_os = "windows") {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        });
+        if sidecar.exists() {
+            let sidecar_str = sidecar.to_string_lossy().to_string();
+            if let Some(hit) = probe_ffmpeg_binary(&sidecar_str).await {
+                found = Some(hit);
+                source = "bundled";
+            }
         }
     }
     if found.is_none() {

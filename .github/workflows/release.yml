@@ -75,7 +75,8 @@ jobs:
             echo ""
             echo "| 平台 | 安装包 / 版本 | 下载链接 |"
             echo "| --- | --- | --- |"
-            echo "| Windows (x64) | 绿色便携版（免安装，支持热更新） | [hongguo_${VER}_win-x64.exe](${BASE}/hongguo_${VER}_win-x64.exe) |"
+            echo "| Windows (x64) | 绿色便携版（精简体积，免安装，支持热更新） | [hongguo_${VER}_win-x64.exe](${BASE}/hongguo_${VER}_win-x64.exe) |"
+            echo "| Windows (x64) | 过火绒兼容版（保留完整符号，免安装，不含 FFmpeg） | [hongguo_${VER}_win-x64-compat.exe](${BASE}/hongguo_${VER}_win-x64-compat.exe) |"
             echo "| Windows (x64) | Setup 安装版 | [hongguo_${VER}_x64-setup.exe](${BASE}/hongguo_${VER}_x64-setup.exe) |"
             echo "| Windows (x64) | MSI 安装包 | [hongguo_${VER}_x64_zh-CN.msi](${BASE}/hongguo_${VER}_x64_zh-CN.msi) |"
             echo "| macOS (Apple Silicon) | M 系列芯片 | [hongguo_${VER}_aarch64.dmg](${BASE}/hongguo_${VER}_aarch64.dmg) |"
@@ -102,7 +103,7 @@ jobs:
           prerelease: false
           args: ${{ matrix.args }}
 
-      - name: Upload Windows portable exe and SHA256
+      - name: Upload Windows portable exe (compat + compact) and SHA256
         if: matrix.platform == 'windows-latest'
         shell: pwsh
         env:
@@ -110,13 +111,32 @@ jobs:
         run: |
           $ver = "${{ github.ref_name }}".TrimStart('v', 'V')
           $exe = "src-tauri/target/release/hongguo.exe"
+          $compat = "src-tauri/target/release/hongguo_${ver}_win-x64-compat.exe"
           $portable = "src-tauri/target/release/hongguo_${ver}_win-x64.exe"
+          $checksumLines = @()
+          if (Test-Path $exe) {
+            Copy-Item $exe $compat -Force
+            $compatHash = (Get-FileHash -Path $compat -Algorithm SHA256).Hash.ToLower()
+            $checksumLines += "$compatHash  hongguo_${ver}_win-x64-compat.exe"
+          }
+          # 保留原有精简便携版（~5.6 MB，使用环境变量覆盖而不改动 Cargo.toml 默认过火绒配置）
+          $env:CARGO_PROFILE_RELEASE_LTO = "true"
+          $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = "z"
+          $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1"
+          $env:CARGO_PROFILE_RELEASE_PANIC = "abort"
+          $env:CARGO_PROFILE_RELEASE_STRIP = "true"
+          npx tauri build --no-bundle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Test-Path $exe) {
             Copy-Item $exe $portable -Force
-            $hash = (Get-FileHash -Path $portable -Algorithm SHA256).Hash.ToLower()
-            "$hash  hongguo_${ver}_win-x64.exe" | Set-Content -Path "src-tauri/target/release/SHA256SUMS.txt" -Encoding ASCII
-            gh release upload "${{ github.ref_name }}" $portable "src-tauri/target/release/SHA256SUMS.txt" --clobber
+            $portableHash = (Get-FileHash -Path $portable -Algorithm SHA256).Hash.ToLower()
+            $checksumLines += "$portableHash  hongguo_${ver}_win-x64.exe"
           }
+          $checksumLines | Set-Content -Path "src-tauri/target/release/SHA256SUMS.txt" -Encoding ASCII
+          $uploadFiles = @("src-tauri/target/release/SHA256SUMS.txt")
+          if (Test-Path $compat) { $uploadFiles += $compat }
+          if (Test-Path $portable) { $uploadFiles += $portable }
+          gh release upload "${{ github.ref_name }}" @uploadFiles --clobber
 
   build-android:
     runs-on: ubuntu-22.04

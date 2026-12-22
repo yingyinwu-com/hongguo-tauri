@@ -50,6 +50,7 @@ import {
 } from '../lib/storage';
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
+const IS_MOBILE = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
 
 export default function PlayerModal({
   drama,
@@ -138,6 +139,7 @@ export default function PlayerModal({
   }, [showToast]);
 
   const checkHevcNoVideo = useCallback(async () => {
+    if (IS_MOBILE) return;
     if (hevcCheckedRef.current || !videoRef.current || !detail || !currentEp) return;
     if (playMeta?.codec !== 'hevc' || playMeta?.transcoded) return;
     if (videoRef.current.videoWidth > 0) return;
@@ -156,10 +158,11 @@ export default function PlayerModal({
   }, [detail, currentEp, playMeta, runTranscode, showToast]);
 
   const scheduleHevcCheck = useCallback(() => {
+    if (IS_MOBILE) return;
     if (hevcCheckTimerRef.current) clearTimeout(hevcCheckTimerRef.current);
     hevcCheckTimerRef.current = setTimeout(() => {
       checkHevcNoVideo();
-    }, 300);
+    }, 1500);
   }, [checkHevcNoVideo]);
 
   const handleInstallFfmpegAndTranscode = useCallback(async () => {
@@ -543,7 +546,7 @@ export default function PlayerModal({
               )}
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              {currentEp && playMeta?.codec === 'hevc' && !playMeta?.transcoded && (
+              {!IS_MOBILE && currentEp && playMeta?.codec === 'hevc' && !playMeta?.transcoded && (
                 <button
                   onClick={() => runTranscode(detail.series_id, currentEp)}
                   disabled={transcoding}
@@ -578,13 +581,15 @@ export default function PlayerModal({
               >
                 <PictureInPicture2 className="h-3.5 w-3.5" />
               </button>
-              <button
-                onClick={togglePin}
-                className={`inline-flex h-7 w-7 items-center justify-center rounded hover:bg-white/20 ${pinned ? 'bg-primary/40 text-white' : 'bg-white/10 text-white/80'}`}
-                title={pinned ? '取消置顶' : '窗口置顶'}
-              >
-                {pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
-              </button>
+              {!IS_MOBILE && (
+                <button
+                  onClick={togglePin}
+                  className={`inline-flex h-7 w-7 items-center justify-center rounded hover:bg-white/20 ${pinned ? 'bg-primary/40 text-white' : 'bg-white/10 text-white/80'}`}
+                  title={pinned ? '取消置顶' : '窗口置顶'}
+                >
+                  {pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+                </button>
+              )}
               <button
                 onClick={() => {
                   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -747,8 +752,8 @@ export default function PlayerModal({
                   onEnded={handleEnded}
                   className={`relative z-10 h-full w-full bg-transparent ${fitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
                 />
-                {/* HEVC 缺少系统解码器时的精致引导卡片 */}
-                {hevcNeedTranscode && (
+                {/* HEVC 缺少系统解码器时的引导卡片（仅桌面端提供 FFmpeg 下载转码） */}
+                {!IS_MOBILE && hevcNeedTranscode && (
                   <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/85 p-6">
                     <div className="flex w-full max-w-sm flex-col gap-3 rounded-lg border border-white/10 bg-zinc-900/95 p-5 text-white shadow-2xl">
                       <div className="flex items-start gap-2.5">

@@ -18,7 +18,11 @@
 
 前往本仓库 **[Releases 发布页](https://github.com/yingyinwu-com/hongguo-tauri/releases/latest)** 获取最新版本（当前 `v0.2.8`）：
 
-- **Windows**：推荐下载 `hongguo_<版本>_win-x64.exe`（绿色便携版，免安装），也提供 `setup.exe` / `.msi` 安装包。
+- **Windows**：
+  - `hongguo_<版本>_win-x64.exe`：精简绿色便携版（免安装，约 5.6 MB，支持应用内热更新）。
+  - `hongguo_<版本>_win-x64-compat.exe`：过火绒兼容版（免安装，保留完整符号约 16 MB，降低杀软启发式误报）。
+  - 默认均不内置 FFmpeg，需要兼容转码或无损合并时可在应用内一键下载。
+  - 亦提供 `setup.exe` / `.msi` 安装包。
 - **macOS**：Apple Silicon 芯片下载 `hongguo_<版本>_aarch64.dmg`，Intel 芯片下载 `hongguo_<版本>_x64.dmg`。
 - **Linux**：提供 `hongguo_<版本>_amd64.AppImage`（免安装）与 `hongguo_<版本>_amd64.deb`。
 - **Android (ARM64)**：下载 `hongguo_<版本>_android-arm64.apk` 直接安装。
@@ -33,7 +37,8 @@
 - Android 设备指纹池从 6 个扩充至 26 个主流机型，风控轮换成功率更高。
 - 沉浸刷剧不再按排行榜顺序播放，改为随机剧库混排打散（支持随机刷剧 / 真人剧库 / 漫剧库 / AI 剧库 / 我的收藏）。
 - 修复热播推荐「换一批」几乎不换剧的问题（强混淆哈希 + 批次轮换偏移 + 按钮旋转反馈）。
-- 优化首页「发现热播」封面加载速度，移除卡片脉冲遮罩与淡入延迟并启用异步解码。
+- 移动端屏蔽桌面端 FFmpeg 下载弹窗与「转码 / 窗口置顶」按钮，桌面端 HEVC 黑屏检测延迟放宽至 1500ms 减少误判。
+- Windows GitHub 自动打包新增「过火绒兼容版」（`win-x64-compat.exe`，保留完整符号、默认不内置 FFmpeg），保留原有精简便携版与全部安装包。
 
 ## 本地开发
 
