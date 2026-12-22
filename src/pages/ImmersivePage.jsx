@@ -742,6 +742,10 @@ export default function ImmersivePage({
                   }}
                   onPlay={() => setIsPlaying(true)}
                   onPause={() => setIsPlaying(false)}
+                  onLoadedMetadata={(e) => {
+                    const savedSpeed = Number(getPrefs().playbackSpeed) || 1;
+                    e.currentTarget.playbackRate = Math.min(3, Math.max(0.75, savedSpeed));
+                  }}
                   onTimeUpdate={handleTimeUpdate}
                   onEnded={handleEnded}
                   onError={() => setPlayError('当前视频流解码或加载失败，可跳过到下一部或在完整播放器中打开')}

@@ -9,6 +9,7 @@ import {
   Sparkles,
   MessageSquare,
   Maximize2,
+  Minimize2,
   PictureInPicture2,
   Pin,
   PinOff,
@@ -97,9 +98,13 @@ export default function PlayerModal({
   const [ffmpegDownloading, setFfmpegDownloading] = useState(false);
   const [ffmpegDlState, setFfmpegDlState] = useState({ progress: 0, status: '', error: '' });
   const [toast, setToast] = useState('');
-  const [speed, setSpeed] = useState(1);
+  const [speed, setSpeed] = useState(() => {
+    const saved = Number(getPrefs().playbackSpeed);
+    return SPEEDS.includes(saved) ? saved : 1;
+  });
   const [tempSpeed, setTempSpeed] = useState(null);
   const [cleanScreen, setCleanScreen] = useState(false);
+  const [minimized, setMinimized] = useState(false);
   const [autoNext, setAutoNext] = useState(true);
 
   // 右侧栏标签：episodes / info / comments / danmaku
@@ -127,6 +132,7 @@ export default function PlayerModal({
 
   const videoRef = useRef(null);
   const stageRef = useRef(null);
+  const epBtnRefs = useRef(new Map());
   const lastSaveRef = useRef(0);
   const pendingSeekRef = useRef(0);
   const pendingSeekTailRef = useRef(false);
@@ -141,6 +147,35 @@ export default function PlayerModal({
   const dlPollTimerRef = useRef(null);
   const effectiveSpeed = Math.min(MAX_SAFE_SPEED, tempSpeed || speed || 1);
 
+  const toggleFullscreen = useCallback(() => {
+    const v = videoRef.current;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else if (v?.requestFullscreen) {
+      v.requestFullscreen().catch(() => {
+        stageRef.current?.requestFullscreen?.().catch(() => {});
+      });
+    } else {
+      stageRef.current?.requestFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  // 切换新剧时自动从迷你小屏恢复大屏播放
+  useEffect(() => {
+    setMinimized(false);
+  }, [drama.series_id]);
+
+  // 选集列表自动跟随当前播放集数滚动
+  useEffect(() => {
+    if (minimized || sideTab !== 'episodes' || !currentEp?.vid) return;
+    const btn = epBtnRefs.current.get(currentEp.vid);
+    if (btn && typeof btn.scrollIntoView === 'function') {
+      requestAnimationFrame(() => {
+        btn.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      });
+    }
+  }, [currentEp?.vid, sideTab, minimized, detail?.episodes?.length]);
+
   const showToast = useCallback((msg) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 2200);
@@ -148,6 +183,15 @@ export default function PlayerModal({
 
   const updatePref = useCallback((patch) => {
     setPrefs(savePrefs(patch));
+  }, []);
+
+  const changeSpeed = useCallback((nextSpeed) => {
+    const safe = SPEEDS.includes(Number(nextSpeed))
+      ? Number(nextSpeed)
+      : Math.min(MAX_SAFE_SPEED, Math.max(0.75, Number(nextSpeed) || 1));
+    setSpeed(safe);
+    savePrefs({ playbackSpeed: safe });
+    return safe;
   }, []);
 
   const filteredDanmaku = useMemo(() => {
@@ -301,7 +345,6 @@ export default function PlayerModal({
 
   const loadEpisode = useCallback(async (seriesId, ep, seekTo = 0, seekTail = false) => {
     setCurrentEp(ep);
-    setPlayUrl('');
     setPlayMeta(null);
     setError('');
     setVideoError('');
@@ -438,6 +481,7 @@ export default function PlayerModal({
   // 快捷键支持（含长按 → 临时倍速跨集保持、片头按 ← 回上一集末尾、H 独立清屏）
   useEffect(() => {
     const onKey = (e) => {
+      if (minimized) return;
       const tag = String(e.target?.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
       const v = videoRef.current;
@@ -497,25 +541,21 @@ export default function PlayerModal({
         v.volume = Math.max(0, Number((v.volume - 0.1).toFixed(2)));
         showToast(`音量 ${Math.round(v.volume * 100)}%`);
       } else if (e.key.toLowerCase() === 'd') {
-        setSpeed((cur) => {
-          const idx = SPEEDS.indexOf(cur);
-          const next = SPEEDS[Math.min(SPEEDS.length - 1, idx + 1)] ?? MAX_SAFE_SPEED;
-          showToast(`倍速 ${next}x`);
-          return next;
-        });
+        const idx = SPEEDS.indexOf(speed);
+        const next = SPEEDS[Math.min(SPEEDS.length - 1, idx + 1)] ?? MAX_SAFE_SPEED;
+        changeSpeed(next);
+        showToast(`倍速 ${next}x`);
       } else if (e.key.toLowerCase() === 's') {
-        setSpeed((cur) => {
-          const idx = SPEEDS.indexOf(cur);
-          const next = SPEEDS[Math.max(0, idx - 1)] ?? 0.75;
-          showToast(`倍速 ${next}x`);
-          return next;
-        });
+        const idx = SPEEDS.indexOf(speed);
+        const next = SPEEDS[Math.max(0, idx - 1)] ?? 0.75;
+        changeSpeed(next);
+        showToast(`倍速 ${next}x`);
       } else if (e.key.toLowerCase() === 'f') {
-        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-        else stageRef.current?.requestFullscreen?.().catch(() => {});
+        toggleFullscreen();
       }
     };
     const onKeyUp = (e) => {
+      if (minimized) return;
       if (e.key === 'ArrowRight') {
         if (holdRightTimerRef.current) {
           clearTimeout(holdRightTimerRef.current);
@@ -540,7 +580,7 @@ export default function PlayerModal({
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [onClose, showToast, cleanScreen, detail, currentEp, loadEpisode, speed]);
+  }, [onClose, showToast, cleanScreen, detail, currentEp, loadEpisode, speed, changeSpeed, minimized, toggleFullscreen]);
 
   const toggleFitMode = () => {
     const next = fitMode === 'contain' ? 'cover' : 'contain';
@@ -663,7 +703,7 @@ export default function PlayerModal({
     saveWatchProgress({
       series_id: detail.series_id,
       series_title: detail.series_title,
-      cover: drama.cover || detail.cover || '',
+      cover: detail.cover || drama.cover || '',
       episode_count: detail.episode_count,
       episode_index: currentEp.index,
       vid: currentEp.vid,
@@ -737,9 +777,32 @@ export default function PlayerModal({
     });
   };
 
+  const handlePlayNextEp = useCallback(() => {
+    if (!detail?.episodes?.length || !currentEp) return;
+    const idx = detail.episodes.findIndex((e) => e.vid === currentEp.vid);
+    const nextEp = detail.episodes[idx + 1];
+    if (nextEp) {
+      loadEpisode(detail.series_id, nextEp, 0);
+    } else {
+      showToast('已经是最后一集了');
+    }
+  }, [detail, currentEp, loadEpisode, showToast]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-0 backdrop-blur-xl sm:p-4">
-      <div className="safe-pt safe-pb flex h-full w-full max-w-[1280px] flex-col overflow-hidden border-0 border-white/10 bg-zinc-950 text-zinc-100 shadow-2xl shadow-black/80 sm:h-[92vh] sm:rounded-2xl sm:border md:flex-row">
+    <div
+      className={
+        minimized
+          ? 'fixed bottom-20 right-3 z-50 w-[300px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-white/15 bg-zinc-950/95 shadow-2xl shadow-black/80 backdrop-blur-md transition-all sm:w-[340px] md:bottom-5 md:right-5'
+          : 'fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-0 backdrop-blur-xl sm:p-4'
+      }
+    >
+      <div
+        className={
+          minimized
+            ? 'flex aspect-video w-full flex-col overflow-hidden bg-zinc-950 text-zinc-100'
+            : 'safe-pt safe-pb flex h-full w-full max-w-[1280px] flex-col overflow-hidden border-0 border-white/10 bg-zinc-950 text-zinc-100 shadow-2xl shadow-black/80 sm:h-[92vh] sm:rounded-2xl sm:border md:flex-row'
+        }
+      >
         {/* 左侧沉浸式播放舞台 */}
         <div
           ref={stageRef}
@@ -762,7 +825,7 @@ export default function PlayerModal({
           )}
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/70 via-black/35 to-black/80" />
 
-          {!cleanScreen && (
+          {!cleanScreen && !minimized && (
           <div className="relative z-40 flex h-12 shrink-0 flex-nowrap items-center justify-between gap-3 border-b border-white/10 bg-black/75 px-4 text-white">
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <h3 className="truncate text-sm font-medium">
@@ -837,10 +900,7 @@ export default function PlayerModal({
                 </button>
               )}
               <button
-                onClick={() => {
-                  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-                  else stageRef.current?.requestFullscreen?.().catch(() => {});
-                }}
+                onClick={toggleFullscreen}
                 className="inline-flex h-7 w-7 items-center justify-center rounded bg-white/10 text-white/80 hover:bg-white/20"
                 title="全屏 (F)"
               >
@@ -874,13 +934,23 @@ export default function PlayerModal({
               </button>
               <Select
                 value={speed}
-                onChange={(v) => setSpeed(Number(v))}
+                onChange={(v) => changeSpeed(Number(v))}
                 theme="dark"
                 align="right"
                 title="倍速 (S/D)"
                 className="h-7 px-2 text-[11px]"
                 options={SPEEDS.map((s) => ({ value: s, label: `${s}x` }))}
               />
+              <button
+                onClick={() => {
+                  setCleanScreen(false);
+                  setMinimized(true);
+                }}
+                className="inline-flex h-7 w-7 items-center justify-center rounded bg-white/10 text-white/80 hover:bg-white/20 md:hidden"
+                title="小屏悬浮播放"
+              >
+                <Minimize2 className="h-3.5 w-3.5" />
+              </button>
               <button
                 onClick={onClose}
                 className="inline-flex h-7 w-7 items-center justify-center rounded bg-white/10 text-white/80 hover:bg-white/20 md:hidden"
@@ -892,11 +962,11 @@ export default function PlayerModal({
           </div>
           )}
 
-          {cleanScreen && (
+          {cleanScreen && !minimized && (
             <button
               type="button"
               onClick={() => setCleanScreen(false)}
-              className="absolute right-3 top-3 z-40 inline-flex h-8 items-center gap-1.5 rounded-full border border-white/15 bg-black/65 px-3 text-[11px] text-white/90 backdrop-blur-md hover:bg-black/85"
+              className="absolute right-3 top-3 z-40 inline-flex h-8 items-center gap-1.5 rounded-full border border-white/15 bg-black/65 px-3 text-[11px] text-white/90 opacity-60 backdrop-blur-md transition-opacity hover:bg-black/85 hover:opacity-100"
               title="退出清屏 (H)"
             >
               <Eye className="h-3.5 w-3.5" />
@@ -917,8 +987,65 @@ export default function PlayerModal({
           )}
 
           <div className="relative flex flex-1 items-center justify-center overflow-hidden">
-            {loadingDetail || loadingPlay || transcoding ? (
-              <div className="flex flex-col items-center gap-2 text-zinc-300">
+            {/* 常驻 <video> 元素（不设 key={playUrl}，切集不卸载），确保全屏与画中画跨集不断开 */}
+            <video
+              ref={videoRef}
+              src={playUrl || undefined}
+              controls={!cleanScreen && !minimized}
+              autoPlay
+              loop={loopSingle}
+              playsInline
+              onClick={minimized ? () => {
+                const v = videoRef.current;
+                if (!v) return;
+                if (v.paused) v.play().catch(() => {});
+                else v.pause();
+              } : undefined}
+              onDoubleClick={minimized ? () => setMinimized(false) : undefined}
+              onPlay={() => setIsPlaying(true)}
+              onPause={() => setIsPlaying(false)}
+              onLoadedMetadata={(e) => {
+                setVideoError('');
+                const dur = e.currentTarget.duration || 0;
+                if (pendingSeekTailRef.current && dur > 6) {
+                  e.currentTarget.currentTime = Math.max(0, dur - 5);
+                  pendingSeekTailRef.current = false;
+                  pendingSeekRef.current = 0;
+                } else if (pendingSeekRef.current > 2 && dur > pendingSeekRef.current + 2) {
+                  e.currentTarget.currentTime = pendingSeekRef.current;
+                  pendingSeekRef.current = 0;
+                }
+                e.currentTarget.playbackRate = effectiveSpeed;
+                scheduleHevcCheck();
+              }}
+              onCanPlay={() => {
+                scheduleHevcCheck();
+              }}
+              onError={(e) => {
+                if (!e.currentTarget.getAttribute('src')) return;
+                const code = e.currentTarget.error?.code;
+                const msgMap = {
+                  1: '视频加载已中止',
+                  2: '网络中断，视频流读取失败',
+                  3: playMeta?.codec === 'hevc'
+                    ? '当前系统无法解码 HEVC 视频，请点击「转码」为 H.264 播放'
+                    : '视频解码失败，请尝试切换集数或转码播放',
+                  4: playMeta?.codec === 'hevc'
+                    ? '当前设备不支持该 HEVC 片源，请转码为 H.264 后播放'
+                    : '视频格式暂不支持或片源已失效',
+                };
+                setVideoError(msgMap[code] || '视频播放失败，请稍后重试');
+                if (playMeta?.codec === 'hevc' && !playMeta?.transcoded) {
+                  scheduleHevcCheck();
+                }
+              }}
+              onTimeUpdate={handleTimeUpdate}
+              onEnded={handleEnded}
+              className={`relative z-10 h-full w-full bg-transparent ${fitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
+            />
+
+            {(loadingDetail || loadingPlay || transcoding) ? (
+              <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/70 text-zinc-300 backdrop-blur-[2px]">
                 <Loader2 className="h-7 w-7 animate-spin text-primary" />
                 <span className="text-xs">
                   {loadingDetail
@@ -929,99 +1056,53 @@ export default function PlayerModal({
                 </span>
               </div>
             ) : error ? (
-              <div className="relative z-10 flex max-w-md flex-col items-center gap-3 rounded-2xl border border-white/10 bg-zinc-950/90 px-6 py-6 text-center">
-                <AlertCircle className="h-7 w-7 text-red-400" />
-                <p className="text-sm text-red-300">{error}</p>
-                <p className="text-[11px] leading-relaxed text-white/60">
-                  可能是片源链接临时失效或节点短暂受限，请先点击「重试」重新拉取；若仍失败，再尝试切换设备指纹或切换网络/代理。
-                </p>
-                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                  {currentEp && detail && (
-                    <button
-                      type="button"
-                      onClick={() => loadEpisode(detail.series_id, currentEp, 0)}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      重试
-                    </button>
-                  )}
-                  {currentEp && detail && (
-                    <button
-                      type="button"
-                      onClick={handleRotateAndRetry}
-                      disabled={rotatingFp}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 text-xs text-white hover:bg-white/20 disabled:opacity-50"
-                    >
-                      {rotatingFp ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Fingerprint className="h-3.5 w-3.5" />}
-                      切换设备指纹
-                    </button>
-                  )}
-                  {onOpenDiagnostics && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenDiagnostics();
-                      }}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 text-xs text-white hover:bg-white/20"
-                    >
-                      <Activity className="h-3.5 w-3.5" />
-                      播放诊断
-                    </button>
-                  )}
+              <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/80 p-4">
+                <div className="relative z-10 flex max-w-md flex-col items-center gap-3 rounded-2xl border border-white/10 bg-zinc-950/90 px-6 py-6 text-center">
+                  <AlertCircle className="h-7 w-7 text-red-400" />
+                  <p className="text-sm text-red-300">{error}</p>
+                  <p className="text-[11px] leading-relaxed text-white/60">
+                    可能是片源链接临时失效或节点短暂受限，请先点击「重试」重新拉取；若仍失败，再尝试切换设备指纹或切换网络/代理。
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {currentEp && detail && (
+                      <button
+                        type="button"
+                        onClick={() => loadEpisode(detail.series_id, currentEp, 0)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        重试
+                      </button>
+                    )}
+                    {currentEp && detail && (
+                      <button
+                        type="button"
+                        onClick={handleRotateAndRetry}
+                        disabled={rotatingFp}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 text-xs text-white hover:bg-white/20 disabled:opacity-50"
+                      >
+                        {rotatingFp ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Fingerprint className="h-3.5 w-3.5" />}
+                        切换设备指纹
+                      </button>
+                    )}
+                    {onOpenDiagnostics && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenDiagnostics();
+                        }}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 text-xs text-white hover:bg-white/20"
+                      >
+                        <Activity className="h-3.5 w-3.5" />
+                        播放诊断
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             ) : playUrl ? (
               <>
-                <video
-                  ref={videoRef}
-                  key={playUrl}
-                  src={playUrl}
-                  controls
-                  autoPlay
-                  loop={loopSingle}
-                  playsInline
-                  onPlay={() => setIsPlaying(true)}
-                  onPause={() => setIsPlaying(false)}
-                  onLoadedMetadata={(e) => {
-                    setVideoError('');
-                    const dur = e.currentTarget.duration || 0;
-                    if (pendingSeekTailRef.current && dur > 6) {
-                      e.currentTarget.currentTime = Math.max(0, dur - 5);
-                      pendingSeekTailRef.current = false;
-                      pendingSeekRef.current = 0;
-                    } else if (pendingSeekRef.current > 2 && dur > pendingSeekRef.current + 2) {
-                      e.currentTarget.currentTime = pendingSeekRef.current;
-                      pendingSeekRef.current = 0;
-                    }
-                    e.currentTarget.playbackRate = effectiveSpeed;
-                    scheduleHevcCheck();
-                  }}
-                  onCanPlay={() => {
-                    scheduleHevcCheck();
-                  }}
-                  onError={(e) => {
-                    const code = e.currentTarget.error?.code;
-                    const msgMap = {
-                      1: '视频加载已中止',
-                      2: '网络中断，视频流读取失败',
-                      3: playMeta?.codec === 'hevc'
-                        ? '当前系统无法解码 HEVC 视频，请点击「转码」为 H.264 播放'
-                        : '视频解码失败，请尝试切换集数或转码播放',
-                      4: playMeta?.codec === 'hevc'
-                        ? '当前设备不支持该 HEVC 片源，请转码为 H.264 后播放'
-                        : '视频格式暂不支持或片源已失效',
-                    };
-                    setVideoError(msgMap[code] || '视频播放失败，请稍后重试');
-                    if (playMeta?.codec === 'hevc' && !playMeta?.transcoded) {
-                      scheduleHevcCheck();
-                    }
-                  }}
-                  onTimeUpdate={handleTimeUpdate}
-                  onEnded={handleEnded}
-                  className={`relative z-10 h-full w-full bg-transparent ${fitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
-                />
                 {/* HEVC 缺少系统解码器时的引导卡片（Windows 优先推荐一键安装微软官方免费扩展） */}
                 {!IS_MOBILE && hevcNeedTranscode && (
                   <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/85 p-6">
@@ -1173,7 +1254,64 @@ export default function PlayerModal({
             ) : null}
           </div>
 
-          {!cleanScreen && (
+          {minimized && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-white/10 bg-zinc-950/95 px-2.5 py-2 text-white">
+              <div
+                onClick={() => setMinimized(false)}
+                className="min-w-0 flex-1 cursor-pointer"
+                title="点击展开播放器"
+              >
+                <p className="truncate text-xs font-medium text-zinc-100">
+                  {detail?.series_title || drama.series_title}
+                </p>
+                <p className="truncate text-[10px] text-zinc-400">
+                  {currentEp ? `第 ${currentEp.index} 集` : '加载中...'} · 点击还原大屏
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const v = videoRef.current;
+                    if (!v) return;
+                    if (v.paused) v.play().catch(() => {});
+                    else v.pause();
+                  }}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20"
+                  title={isPlaying ? '暂停' : '播放'}
+                >
+                  {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePlayNextEp}
+                  disabled={!detail?.episodes?.length}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 disabled:opacity-40"
+                  title="下一集"
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMinimized(false)}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20"
+                  title="还原大屏"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/10 text-zinc-300 hover:bg-red-500/80 hover:text-white"
+                  title="关闭播放"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!cleanScreen && !minimized && (
             <div className="relative z-10 hidden items-center justify-between border-t border-white/10 bg-black/70 px-4 py-1.5 text-[10px] text-white/55 sm:flex">
               <span>快捷键：空格 暂停 · ←/→ 快退快进 · 长按 → 倍速 · S/D 调速 · H 清屏 · F 全屏</span>
               <span className="tabular-nums">{filteredDanmaku.length > 0 ? `已载入 ${filteredDanmaku.length} 条弹幕` : '暂无弹幕'}</span>
@@ -1182,6 +1320,7 @@ export default function PlayerModal({
         </div>
 
         {/* 右侧栏：统一深色影院主题（选集 / 简介 / 评论 / 弹幕） */}
+        {!cleanScreen && !minimized && (
         <aside className="flex h-[42%] w-full shrink-0 flex-col border-t border-white/10 bg-zinc-900/95 text-zinc-100 md:h-auto md:w-[300px] md:border-l md:border-t-0">
           <div className="flex items-center justify-between border-b border-white/10 px-3 py-2.5">
             <div className="inline-flex items-center gap-0.5 rounded-lg border border-white/10 bg-black/40 p-0.5">
@@ -1204,13 +1343,26 @@ export default function PlayerModal({
                 </button>
               ))}
             </div>
-            <button
-              onClick={onClose}
-              className="hidden rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-white/10 hover:text-white md:inline-flex"
-              title="关闭 (Esc)"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            <div className="hidden items-center gap-0.5 md:inline-flex">
+              <button
+                type="button"
+                onClick={() => {
+                  setCleanScreen(false);
+                  setMinimized(true);
+                }}
+                className="rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-white/10 hover:text-white"
+                title="小屏悬浮播放（右下角继续播）"
+              >
+                <Minimize2 className="h-4 w-4" />
+              </button>
+              <button
+                onClick={onClose}
+                className="rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-white/10 hover:text-white"
+                title="关闭 (Esc)"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
 
           {sideTab === 'episodes' && (
@@ -1269,6 +1421,10 @@ export default function PlayerModal({
                     return (
                       <button
                         key={ep.vid}
+                        ref={(el) => {
+                          if (el) epBtnRefs.current.set(ep.vid, el);
+                          else epBtnRefs.current.delete(ep.vid);
+                        }}
                         onClick={() => loadEpisode(detail.series_id, ep, 0)}
                         title={locked ? `第 ${ep.index} 集需官方端解锁` : `第 ${ep.index} 集`}
                         className={`relative inline-flex h-9 items-center justify-center gap-0.5 rounded-lg text-xs font-medium tabular-nums transition-all ${
@@ -1548,6 +1704,7 @@ export default function PlayerModal({
             </div>
           )}
         </aside>
+        )}
       </div>
 
       {videoMenu && (
@@ -1627,10 +1784,7 @@ export default function PlayerModal({
               label: '全屏播放',
               icon: Maximize2,
               shortcut: 'F',
-              onClick: () => {
-                if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-                else stageRef.current?.requestFullscreen?.().catch(() => {});
-              },
+              onClick: toggleFullscreen,
             },
             { type: 'divider' },
             {

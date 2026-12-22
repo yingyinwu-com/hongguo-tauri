@@ -303,7 +303,14 @@ pub(crate) fn clean_cover(raw: &str) -> String {
     if let Ok(parsed) = url::Url::parse(&url) {
         let path = parsed.path();
         let lower_path = path.to_ascii_lowercase();
-        if lower_path.ends_with(".heic") || lower_path.ends_with(".heif") {
+        let lower_query = parsed.query().unwrap_or("").to_ascii_lowercase();
+        let is_heic = lower_path.ends_with(".heic")
+            || lower_path.ends_with(".heif")
+            || lower_path.contains(".heic~")
+            || lower_path.contains(".heif~")
+            || lower_query.contains("format=heic")
+            || lower_query.contains("format=heif");
+        if is_heic {
             let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
             let src = path.split("~tplv-").next().unwrap_or(path);
             if host.ends_with("-reading-sign.fqnovelpic.com") || host.ends_with("fqnovelpic.com") {

@@ -518,7 +518,7 @@ pub async fn fetch_app_episode_list(series_id: &str) -> Result<SeriesDetailRespo
             .get("series_cover")
             .or_else(|| vd.get("cover_url"))
             .and_then(|v| v.as_str())
-            .map(normalize_url)
+            .map(crate::account::clean_cover)
             .unwrap_or_default();
         let intro = vd
             .get("series_intro")
@@ -650,7 +650,7 @@ pub async fn fetch_app_episode_list(series_id: &str) -> Result<SeriesDetailRespo
                     .get("cover_url")
                     .or_else(|| item.get("series_cover"))
                     .and_then(|v| v.as_str())
-                    .map(normalize_url)
+                    .map(crate::account::clean_cover)
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| cover.clone());
                 episodes.push(EpisodeItem {
@@ -1679,7 +1679,7 @@ async fn fetch_album_detail_episodes(
             let ep_cover = v
                 .get("series_cover")
                 .and_then(|x| x.as_str())
-                .map(normalize_url)
+                .map(crate::account::clean_cover)
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| fallback_cover.to_string());
             out.push(EpisodeItem {
@@ -1787,7 +1787,7 @@ pub async fn fetch_series_seasons(series_id: &str, series_title: &str) -> Result
                                             .get("series_cover")
                                             .or_else(|| item.get("cover"))
                                             .and_then(|v| v.as_str())
-                                            .map(normalize_url)
+                                            .map(crate::account::clean_cover)
                                             .unwrap_or_default();
                                         seasons.push(SeasonItem {
                                             current: id == sid,

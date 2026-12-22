@@ -38,6 +38,9 @@ function formatTime(sec) {
 
 function HistoryCover({ src, title }) {
   const [broken, setBroken] = useState(false);
+  React.useEffect(() => {
+    setBroken(false);
+  }, [src]);
   if (!src || broken) {
     return (
       <div className="flex h-20 w-14 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-primary/20 to-muted text-lg font-semibold text-primary">
@@ -49,6 +52,7 @@ function HistoryCover({ src, title }) {
     <img
       src={src}
       alt={title}
+      loading="lazy"
       referrerPolicy="no-referrer"
       onError={() => setBroken(true)}
       className="h-20 w-14 shrink-0 rounded-md bg-muted object-cover"

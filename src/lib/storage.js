@@ -9,6 +9,7 @@ const MAX_BACKUP_BYTES = 4 * 1024 * 1024;
 
 export const DEFAULT_PREFS = {
   theme: 'dark', // 'dark' | 'light' | 'ink' | 'system'
+  playbackSpeed: 1,
   danmakuEnabled: true,
   danmakuOpacity: 0.85,
   danmakuFontSize: 16,
