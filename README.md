@@ -6,22 +6,46 @@
 
 ## 界面预览
 
-| 影院播放器（弹幕 / 细轨音量条 / 全屏右键菜单 / 选集） | 沉浸刷剧（深色主题 / 倍速同步 / 快捷键浮层） |
+| 影院播放器（弹幕 / 清晰度 / 画质增强 / 倍速 / 选集） | 沉浸刷剧（倍速 / 适应 / 抽屉 / 右侧悬浮栏） |
 | :---: | :---: |
 | ![影院播放器](docs/screenshots/player.png) | ![沉浸刷剧](docs/screenshots/immersive.png) |
 
-| 热播推荐（三榜风向标 / 为你严选） | 专题货架与小屏悬浮播放 |
+| 热播推荐（三榜风向标 / 为你严选） | 每日片单与小屏悬浮播放 |
 | :---: | :---: |
 | ![热播推荐](docs/screenshots/recommend.png) | ![小屏悬浮播放](docs/screenshots/mini-player.png) |
 
-| 全网聚合搜索（多源并发检索） | 播放诊断（实时测速 / 设备指纹 / HEVC 检测） |
+| 全网聚合搜索（多源并发 / 热搜榜） | 播放诊断（实时测速 / 设备指纹 / HEVC 检测） |
 | :---: | :---: |
 | ![全网聚合搜索](docs/screenshots/search.png) | ![播放诊断](docs/screenshots/diagnostics.png) |
 
 <details>
-<summary>点击展开：偏好设置（热更新 / 四套主题 / 侧边栏模块显隐）</summary>
+<summary>点击展开：多套外观主题（沉浸深色 / 护眼墨水）</summary>
 
-![偏好设置](docs/screenshots/settings.png)
+| 沉浸深色主题 | 护眼墨水主题 |
+| :---: | :---: |
+| ![沉浸深色主题](docs/screenshots/home-dark.png) | ![护眼墨水主题](docs/screenshots/home-ink.png) |
+
+</details>
+
+<details>
+<summary>点击展开：TV 影院模式（首页 / 搜索 / 追剧历史 / 播放选集）</summary>
+
+| TV 首页热播 | TV 虚拟键盘搜索 |
+| :---: | :---: |
+| ![TV 首页热播](docs/screenshots/tv-home.png) | ![TV 虚拟键盘搜索](docs/screenshots/tv-search.png) |
+
+| TV 追剧历史与收藏 | TV 播放器与选集 |
+| :---: | :---: |
+| ![TV 追剧历史](docs/screenshots/tv-history.png) | ![TV 播放器](docs/screenshots/tv-player.png) |
+
+</details>
+
+<details>
+<summary>点击展开：偏好设置（热更新 / 主题 / 画质增强 / 下载与 HEVC）</summary>
+
+| 偏好设置（版本 / 主题 / 侧边栏 / 清晰度） | 偏好设置（渲染增强 / 下载 / HEVC 扩展） |
+| :---: | :---: |
+| ![偏好设置](docs/screenshots/settings.png) | ![偏好设置 · 渲染增强](docs/screenshots/settings-enhance.png) |
 
 </details>
 
