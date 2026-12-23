@@ -83,8 +83,7 @@
   body {
     @apply bg-background text-foreground antialiased;
     font-size: 14px;
-    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
-    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    font-family: 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans CJK SC', sans-serif;
   }
 
   /* 消除 WebView2 / Chromium 默认刺眼的白色焦点外框，改用柔和的主题色微光 */

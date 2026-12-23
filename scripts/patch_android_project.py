@@ -368,6 +368,16 @@ class NativePlayerActivity : AppCompatActivity() {
         resultSent = true
         val posMs = player?.currentPosition ?: 0L
         val durMs = (player?.duration ?: 0L).coerceAtLeast(0L)
+        // 立即停止并释放播放器与底层流连接，避免返回列表后占用解码器或本地代理连接
+        try {
+            playerView.player = null
+            player?.stop()
+            player?.clearMediaItems()
+            player?.release()
+        } catch (_: Throwable) {
+        } finally {
+            player = null
+        }
         val data = Intent().apply {
             putExtra(EXTRA_ACTION, action)
             putExtra(EXTRA_POSITION_MS, posMs)
@@ -529,6 +539,18 @@ class MainActivity : TauriActivity() {
         super.onWebViewCreate(webView)
         attachedWebView = webView
         webView.addJavascriptInterface(NativePlayerBridge(this), "HongguoNativePlayer")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 从原生全屏播放器返回后，强制恢复 WebView 渲染与 JS 定时器/请求队列（规避部分国产 ROM 返回后列表卡住不加载）
+        attachedWebView?.post {
+            try {
+                attachedWebView?.onResume()
+                attachedWebView?.resumeTimers()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     fun launchNativePlayer(

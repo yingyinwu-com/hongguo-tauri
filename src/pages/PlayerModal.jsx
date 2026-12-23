@@ -467,6 +467,15 @@ export default function PlayerModal({
       if (holdRightTimerRef.current) clearTimeout(holdRightTimerRef.current);
       if (clickPlayTimerRef.current) clearTimeout(clickPlayTimerRef.current);
       if (autoNextTimerRef.current) clearInterval(autoNextTimerRef.current);
+      // 卸载时显式释放底层视频流连接，避免安卓 WebView 连接池被旧播放连接占满导致返回列表不加载
+      const v = videoRef.current;
+      if (v) {
+        try {
+          v.pause();
+          v.removeAttribute('src');
+          v.load();
+        } catch {}
+      }
     };
   }, []);
 

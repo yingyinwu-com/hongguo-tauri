@@ -143,6 +143,20 @@ export default function ImmersivePage({
   const suspendedRef = useRef(suspended);
   suspendedRef.current = suspended;
 
+  // 组件卸载时释放视频连接，避免返回列表后占用 WebView 连接池
+  useEffect(() => {
+    return () => {
+      const v = videoRef.current;
+      if (v) {
+        try {
+          v.pause();
+          v.removeAttribute('src');
+          v.load();
+        } catch {}
+      }
+    };
+  }, []);
+
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
