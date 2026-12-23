@@ -129,17 +129,15 @@ export default function TvApp() {
             方向键移动 · 确定选择 · 返回键退出
           </span>
           <span className="text-lg font-semibold tabular-nums text-zinc-200">{clock}</span>
-          {!isRealTv && (
-            <button
-              type="button"
-              data-tv-focusable="true"
-              onClick={() => setManualTvMode(false)}
-              className="tv-focusable inline-flex h-11 items-center gap-1.5 rounded-xl border border-white/15 bg-zinc-900 px-4 text-sm font-medium text-zinc-200"
-            >
-              <LogOut className="h-4 w-4" />
-              退出 TV 模式
-            </button>
-          )}
+          <button
+            type="button"
+            data-tv-focusable="true"
+            onClick={() => setManualTvMode(false)}
+            className="tv-focusable inline-flex h-11 items-center gap-1.5 rounded-xl border border-white/15 bg-zinc-900 px-4 text-sm font-medium text-zinc-200"
+          >
+            <LogOut className="h-4 w-4" />
+            {isRealTv ? '切回完整版' : '退出 TV 模式'}
+          </button>
         </div>
       </header>
 

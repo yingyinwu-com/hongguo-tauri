@@ -522,7 +522,7 @@ pub async fn start_hot_update() -> Result<HotUpdateState, String> {
                 target_version: target_ver,
                 staged_path: ready_path.to_string_lossy().to_string(),
                 hit_mirror: mirror_label,
-                message: "更新包已下载并校验完成，点击打开所在文件夹覆盖原程序".to_string(),
+                message: "更新包已下载并校验完成，点击立即替换并重启".to_string(),
                 error: String::new(),
             };
             return;
@@ -538,9 +538,10 @@ pub async fn start_hot_update() -> Result<HotUpdateState, String> {
     Ok(initial)
 }
 
-pub async fn apply_hot_update_and_restart(_app: tauri::AppHandle) -> Result<(), String> {
+pub async fn apply_hot_update_and_restart(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = app;
         Err("当前平台暂不支持直接替换，请从 Releases 页面下载最新安装包".to_string())
     }
     #[cfg(target_os = "windows")]
@@ -553,11 +554,37 @@ pub async fn apply_hot_update_and_restart(_app: tauri::AppHandle) -> Result<(), 
         if !staged.exists() {
             return Err("更新临时文件已丢失，请重新下载".to_string());
         }
-        // 安全方式：直接打开新版本所在目录并选中文件，避免无签名程序通过隐藏 PowerShell 自替换触发杀软误报
+        let current_exe = std::env::current_exe()
+            .map_err(|e| format!("无法定位当前程序路径: {e}"))?;
+        let backup_exe = current_exe.with_extension("exe.old");
+        let _ = std::fs::remove_file(&backup_exe);
+
+        // 纯 Rust 原位重命名替换（Windows 允许重命名运行中的 exe）：
+        // 零 PowerShell / 批处理脚本，避免触发杀软启发式误报，且可直接完成覆盖重启。
+        let rename_old_ok = std::fs::rename(&current_exe, &backup_exe).is_ok();
+        if rename_old_ok {
+            match std::fs::rename(&staged, &current_exe) {
+                Ok(()) => {
+                    let spawn_res = std::process::Command::new(&current_exe).spawn();
+                    if spawn_res.is_ok() {
+                        app.exit(0);
+                        return Ok(());
+                    }
+                    // 若启动新进程失败，尽量提示用户手动双击新文件
+                    return Err("已成功替换原文件，但自动重启失败，请手动重新打开程序".to_string());
+                }
+                Err(_) => {
+                    // 回滚旧文件，防止留下空位
+                    let _ = std::fs::rename(&backup_exe, &current_exe);
+                }
+            }
+        }
+
+        // 若目录权限或杀软拦截导致无法原位替换，回退为打开目录并选中新文件
         std::process::Command::new("explorer.exe")
             .arg(format!("/select,{}", staged.to_string_lossy()))
             .spawn()
-            .map_err(|e| format!("打开更新包目录失败: {e}"))?;
-        Ok(())
+            .map_err(|e| format!("自动替换失败，且打开目录失败: {e}"))?;
+        Err("当前环境限制自动替换，已为你打开更新包目录，请手动覆盖原程序".to_string())
     }
 }

@@ -404,6 +404,10 @@ async fn account_pull_history() -> Result<Vec<account::CloudHistoryItem>, String
 pub fn run() {
     tauri::Builder::default()
         .setup(|_app| {
+            #[cfg(target_os = "windows")]
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::fs::remove_file(exe.with_extension("exe.old"));
+            }
             #[cfg(mobile)]
             {
                 use tauri::Manager;

@@ -26,6 +26,7 @@ import {
   Contrast,
   Check,
   HardDrive,
+  Tv,
 } from 'lucide-react';
 import {
   APP_VERSION,
@@ -55,6 +56,7 @@ import {
 } from '../lib/storage';
 import Select from '../components/Select.jsx';
 import { ENHANCE_MODE_OPTIONS, VIDEO_QUALITY_OPTIONS } from '../components/VideoEnhance.jsx';
+import { setManualTvMode } from '../lib/nativePlayer';
 
 const SOURCE_LABEL = {
   custom: '已指定本地路径',
@@ -537,6 +539,29 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
             );
           })}
         </div>
+      </section>
+
+      {/* TV 影院模式切换 */}
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border/70 bg-card/75 p-5 backdrop-blur-md">
+        <div className="flex items-start gap-3">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/12 text-primary">
+            <Tv className="h-4.5 w-4.5" />
+          </span>
+          <div>
+            <h3 className="text-sm font-semibold">TV 影院模式</h3>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              精简大屏遥控器交互层，仅保留首页热播、搜索、追剧历史与播放器 4 页；支持随时切回完整版。
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setManualTvMode(true)}
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground shadow-sm transition-opacity hover:opacity-90"
+        >
+          <Tv className="h-3.5 w-3.5" />
+          切换至 TV 模式
+        </button>
       </section>
 
       {/* 画质与渲染增强 */}
