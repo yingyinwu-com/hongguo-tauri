@@ -538,16 +538,33 @@ class MainActivity : TauriActivity() {
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         attachedWebView = webView
+        // 锁定 WebView 缩放与系统字体倍率，防止手机与 TV 上页面整体被放大
+        try {
+            webView.settings.apply {
+                setSupportZoom(false)
+                builtInZoomControls = false
+                displayZoomControls = false
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                textZoom = 100
+                domStorageEnabled = true
+                javaScriptEnabled = true
+            }
+        } catch (_: Throwable) {
+        }
         webView.addJavascriptInterface(NativePlayerBridge(this), "HongguoNativePlayer")
     }
 
     override fun onResume() {
         super.onResume()
-        // 从原生全屏播放器返回后，强制恢复 WebView 渲染与 JS 定时器/请求队列（规避部分国产 ROM 返回后列表卡住不加载）
+        // 从原生全屏播放器返回后，强制恢复 WebView 渲染、定时器与视口布局
         attachedWebView?.post {
             try {
-                attachedWebView?.onResume()
-                attachedWebView?.resumeTimers()
+                if (!isFinishing && !isDestroyed) {
+                    attachedWebView?.onResume()
+                    attachedWebView?.resumeTimers()
+                    attachedWebView?.requestLayout()
+                }
             } catch (_: Throwable) {
             }
         }
@@ -611,8 +628,13 @@ class MainActivity : TauriActivity() {
 
         lastResultJson = payload
         attachedWebView?.post {
-            val js = "window.__HONGGUO_NATIVE_PLAYER_EVENT__ && window.__HONGGUO_NATIVE_PLAYER_EVENT__($payload);"
-            attachedWebView?.evaluateJavascript(js, null)
+            try {
+                if (!isFinishing && !isDestroyed) {
+                    val js = "window.__HONGGUO_NATIVE_PLAYER_EVENT__ && window.__HONGGUO_NATIVE_PLAYER_EVENT__($payload);"
+                    attachedWebView?.evaluateJavascript(js, null)
+                }
+            } catch (_: Throwable) {
+            }
         }
     }
 

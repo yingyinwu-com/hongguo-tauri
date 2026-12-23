@@ -5,9 +5,20 @@ export const APP_VERSION = pkg?.version || '0.0.0';
 // 自动判断运行环境：Tauri 桌面壳内走原生命令，浏览器预览走本地开发代理。
 const isTauri = () => typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
 
-async function tauriInvoke(cmd, args) {
+async function tauriInvoke(cmd, args, timeoutMs = 0) {
   const { invoke } = await import('@tauri-apps/api/core');
-  return invoke(cmd, args);
+  if (!timeoutMs || timeoutMs <= 0) return invoke(cmd, args);
+  let timer;
+  try {
+    return await Promise.race([
+      invoke(cmd, args),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('请求超时，请检查网络或重试')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function devFetch(path, params = {}) {
@@ -60,14 +71,14 @@ export const runtimeMode = () => (isTauri() ? 'desktop' : 'preview');
 
 export function browseCatalog({ category = 'hot-drama', genre = '', page = 1, source = 'hongguo' } = {}) {
   if (isTauri()) {
-    return tauriInvoke('browse_catalog', { category, genre: genre || null, page, source });
+    return tauriInvoke('browse_catalog', { category, genre: genre || null, page, source }, 15000);
   }
   return devFetch('browse', { category, genre, page, source });
 }
 
 export function searchDramas(keyword, page = 1, cursor = null, source = 'hongguo') {
   if (isTauri()) {
-    return tauriInvoke('search_dramas', { keyword, page, cursor, source });
+    return tauriInvoke('search_dramas', { keyword, page, cursor, source }, 15000);
   }
   return devFetch('search', {
     keyword,
@@ -109,13 +120,13 @@ export async function searchAllSources(keyword) {
 }
 
 export function getSeriesDetail(seriesId) {
-  if (isTauri()) return tauriInvoke('get_series_detail', { seriesId });
+  if (isTauri()) return tauriInvoke('get_series_detail', { seriesId }, 15000);
   return devFetch('detail', { series_id: seriesId });
 }
 
 export function getPlayUrl(seriesId, vid, quality = 'auto') {
   const q = quality && quality !== 'auto' ? quality : 'auto';
-  if (isTauri()) return tauriInvoke('get_play_url', { seriesId, vid, quality: q });
+  if (isTauri()) return tauriInvoke('get_play_url', { seriesId, vid, quality: q }, 15000);
   return devFetch('play', { series_id: seriesId, vid, quality: q });
 }
 

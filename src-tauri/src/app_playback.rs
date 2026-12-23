@@ -141,6 +141,35 @@ pub(crate) fn get_last_playback_error() -> String {
         .unwrap_or_default()
 }
 
+fn cenc_probe_client() -> &'static Client {
+    static DIRECT: OnceLock<Client> = OnceLock::new();
+    static SYSTEM: OnceLock<Client> = OnceLock::new();
+    if crate::ffmpeg::is_bypass_proxy_direct() {
+        DIRECT.get_or_init(|| {
+            Client::builder()
+                .no_proxy()
+                .tcp_nodelay(true)
+                .connect_timeout(Duration::from_secs(5))
+                .pool_max_idle_per_host(8)
+                .pool_idle_timeout(Duration::from_secs(60))
+                .timeout(Duration::from_secs(10))
+                .build()
+                .expect("failed to build direct cenc probe client")
+        })
+    } else {
+        SYSTEM.get_or_init(|| {
+            Client::builder()
+                .tcp_nodelay(true)
+                .connect_timeout(Duration::from_secs(5))
+                .pool_max_idle_per_host(8)
+                .pool_idle_timeout(Duration::from_secs(60))
+                .timeout(Duration::from_secs(10))
+                .build()
+                .expect("failed to build cenc probe client")
+        })
+    }
+}
+
 fn media_dl_client() -> &'static Client {
     static DIRECT: OnceLock<Client> = OnceLock::new();
     static SYSTEM: OnceLock<Client> = OnceLock::new();
@@ -1455,7 +1484,7 @@ pub async fn prepare_playable_response(mut resp: PlayUrlResponse) -> Result<Play
                 ref_try.to_string(),
                 dl_ua.clone(),
                 key,
-                media_dl_client(),
+                cenc_probe_client(),
             )
             .await
             {

@@ -105,6 +105,19 @@ async fn get_play_url(
     vid: String,
     quality: Option<String>,
 ) -> Result<PlayUrlResponse, String> {
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        get_play_url_inner(series_id, vid, quality),
+    )
+    .await
+    .map_err(|_| "获取播放直链超时，请重试或切换其他集数".to_string())?
+}
+
+async fn get_play_url_inner(
+    series_id: String,
+    vid: String,
+    quality: Option<String>,
+) -> Result<PlayUrlResponse, String> {
     let q_norm = quality
         .as_deref()
         .map(|s| s.trim().to_ascii_lowercase())
