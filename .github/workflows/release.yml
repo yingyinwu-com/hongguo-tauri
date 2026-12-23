@@ -114,12 +114,20 @@ jobs:
           $compat = "src-tauri/target/release/hongguo_${ver}_win-x64-compat.exe"
           $portable = "src-tauri/target/release/hongguo_${ver}_win-x64.exe"
           $checksumLines = @()
+          # 1. 显式构建过火绒兼容版（保留完整符号，无 LTO/strip，约 16 MB）
+          $env:CARGO_PROFILE_RELEASE_LTO = "false"
+          $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = "3"
+          $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+          $env:CARGO_PROFILE_RELEASE_PANIC = "unwind"
+          $env:CARGO_PROFILE_RELEASE_STRIP = "false"
+          npx tauri build --no-bundle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Test-Path $exe) {
             Copy-Item $exe $compat -Force
             $compatHash = (Get-FileHash -Path $compat -Algorithm SHA256).Hash.ToLower()
             $checksumLines += "$compatHash  hongguo_${ver}_win-x64-compat.exe"
           }
-          # 保留原有精简便携版（~5.6 MB，使用环境变量覆盖而不改动 Cargo.toml 默认过火绒配置）
+          # 2. 显式构建精简便携版（~5.8 MB）
           $env:CARGO_PROFILE_RELEASE_LTO = "true"
           $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = "z"
           $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1"
