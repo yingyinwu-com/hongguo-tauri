@@ -25,7 +25,8 @@ fn http_client() -> &'static Client {
 }
 
 fn plain_text(raw: &str) -> String {
-    let re = Regex::new(r"<[^>]*>").unwrap();
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"<[^>]*>").unwrap());
     re.replace_all(raw, "").trim().to_string()
 }
 

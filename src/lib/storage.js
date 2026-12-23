@@ -8,7 +8,7 @@ const FIT_MODE_KEY = 'hg_tauri_fit_modes_v1';
 const MAX_BACKUP_BYTES = 4 * 1024 * 1024;
 
 export const DEFAULT_PREFS = {
-  theme: 'dark', // 'dark' | 'light' | 'ink' | 'system'
+  theme: 'system', // 'dark' | 'light' | 'ink' | 'system'
   playbackSpeed: 1,
   videoQuality: 'auto', // 'auto' | '1080p' | '720p' | '540p' | '480p' | '360p'
   videoEnhanceMode: 'off', // 'off' | 'cas' | 'anime4k' | 'css-sharp' | 'css-vivid'

@@ -1289,7 +1289,7 @@ export default function PlayerModal({
               hoveringControlsRef.current = false;
               scheduleHideControls();
             }}
-            className={`z-40 flex h-12 shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-white/10 bg-black/75 px-3 text-white transition-opacity duration-300 sm:gap-3 sm:px-4 ${
+            className={`z-40 flex shrink-0 flex-col gap-1.5 border-b border-white/10 bg-black/75 px-3 py-2 text-white transition-opacity duration-300 sm:h-12 sm:flex-row sm:flex-nowrap sm:items-center sm:justify-between sm:gap-3 sm:px-4 sm:py-0 ${
               effectiveFullscreen ? 'absolute inset-x-0 top-0 backdrop-blur-md' : 'relative'
             } ${
               effectiveFullscreen && !controlsVisible ? 'pointer-events-none opacity-0' : 'pointer-events-auto opacity-100'
@@ -1315,7 +1315,7 @@ export default function PlayerModal({
                 </span>
               )}
             </div>
-            <div className="flex shrink-0 items-center gap-1 overflow-x-auto no-scrollbar max-w-[68%] sm:max-w-none">
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1 max-w-full sm:flex-nowrap sm:max-w-none">
               {!IS_MOBILE && currentEp && playMeta?.codec === 'hevc' && !playMeta?.transcoded && (
                 <button
                   onClick={() => runTranscode(detail.series_id, currentEp)}
@@ -1335,21 +1335,21 @@ export default function PlayerModal({
               </button>
               <button
                 onClick={() => updatePref({ danmakuEnabled: !prefs.danmakuEnabled })}
-                className={`inline-flex h-7 items-center justify-center gap-1 rounded px-2 text-[11px] leading-none ${
+                className={`inline-flex h-7 items-center justify-center gap-1 rounded px-1.5 text-[11px] leading-none sm:px-2 ${
                   prefs.danmakuEnabled ? 'bg-primary/25 text-rose-200' : 'bg-white/10 text-white/60'
                 }`}
                 title="开关弹幕"
               >
                 <MessageSquare className="h-3 w-3" />
-                弹幕
+                <span className="hidden sm:inline">弹幕</span>
               </button>
               <button
                 onClick={toggleFitMode}
-                className="inline-flex h-7 items-center justify-center gap-1 rounded bg-white/10 px-2 text-[11px] leading-none text-white/80 hover:bg-white/20"
+                className="inline-flex h-7 items-center justify-center gap-1 rounded bg-white/10 px-1.5 text-[11px] leading-none text-white/80 hover:bg-white/20 sm:px-2"
                 title="切换画面模式（按剧记忆）"
               >
                 <Monitor className="h-3 w-3" />
-                {fitMode === 'cover' ? '铺满' : '适应'}
+                <span className="hidden sm:inline">{fitMode === 'cover' ? '铺满' : '适应'}</span>
               </button>
               <button
                 onClick={togglePiP}
@@ -1946,12 +1946,12 @@ export default function PlayerModal({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2 px-3 pb-1.5 pt-0.5 sm:px-4">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 pb-1.5 pt-0.5 sm:flex-nowrap sm:px-4">
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
                     onClick={togglePlayPause}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white hover:bg-white/20 sm:h-6 sm:w-6"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/10 text-white hover:bg-white/20 sm:h-6 sm:w-6"
                     title={isPlaying ? '暂停 (Space)' : '播放 (Space)'}
                   >
                     {isPlaying ? <Pause className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Play className="h-3.5 w-3.5 fill-current sm:h-3 sm:w-3" />}
@@ -1960,7 +1960,7 @@ export default function PlayerModal({
                     type="button"
                     onClick={handlePlayPrevEp}
                     disabled={!hasPrevEp}
-                    className="inline-flex h-8 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-6 sm:px-1.5 sm:text-[10px]"
+                    className="inline-flex h-7 items-center gap-1 rounded-md bg-white/10 px-1.5 text-[11px] text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-6 sm:text-[10px]"
                     title="上一集 (P / [ / Shift+←)"
                   >
                     <SkipBack className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
@@ -1970,13 +1970,13 @@ export default function PlayerModal({
                     type="button"
                     onClick={handlePlayNextEp}
                     disabled={!hasNextEp}
-                    className="inline-flex h-8 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-6 sm:px-1.5 sm:text-[10px]"
+                    className="inline-flex h-7 items-center gap-1 rounded-md bg-white/10 px-1.5 text-[11px] text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-6 sm:text-[10px]"
                     title="下一集 (N / ] / Shift+→)"
                   >
                     <SkipForward className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                     <span className="hidden sm:inline">下一集</span>
                   </button>
-                  <span className="ml-1 shrink-0 tabular-nums text-[10.5px] text-white/75">
+                  <span className="ml-0.5 shrink-0 tabular-nums text-[10px] text-white/75 sm:ml-1 sm:text-[10.5px]">
                     {formatClock(curTime)} / {formatClock(duration)}
                   </span>
                 </div>
@@ -1985,7 +1985,7 @@ export default function PlayerModal({
                   空格 暂停 · P/N 或 [/] 上下集 · ←/→ 快退快进 · S/D 调速 · H 清屏 · F/Enter 全屏
                 </span>
 
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-1 sm:flex-nowrap sm:gap-1.5">
                   <span className="hidden tabular-nums text-white/55 lg:inline">
                     {filteredDanmaku.length > 0 ? `${filteredDanmaku.length} 条弹幕` : '暂无弹幕'}
                   </span>
@@ -1995,14 +1995,10 @@ export default function PlayerModal({
                       onClick={() => {
                         const v = videoRef.current;
                         if (!v) return;
-                        if (v.muted || v.volume === 0) {
-                          v.muted = false;
-                          if (v.volume === 0) v.volume = 0.8;
-                        } else {
-                          v.muted = true;
-                        }
+                        v.muted = false;
+                        v.volume = v.volume === 0 ? 0.8 : 0;
                       }}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 sm:h-6 sm:w-6"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 sm:h-6 sm:w-6"
                       title={muted ? '取消静音' : '静音'}
                     >
                       {muted ? <VolumeX className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Volume2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
@@ -2065,7 +2061,7 @@ export default function PlayerModal({
                     align="right"
                     placement="top"
                     title="源站清晰度切换"
-                    className="h-8 border-transparent bg-white/10 px-2 text-[11px] font-medium text-white/90 hover:bg-white/20 sm:h-6 sm:px-2 sm:text-[10.5px]"
+                    className="h-7 border-transparent bg-white/10 px-1.5 text-[10.5px] font-medium text-white/90 hover:bg-white/20 sm:h-6 sm:px-2"
                     options={VIDEO_QUALITY_OPTIONS}
                   />
                   <Select
@@ -2075,7 +2071,7 @@ export default function PlayerModal({
                     align="right"
                     placement="top"
                     title="实时画质增强（WebGL CAS / 漫剧超分 / SVG 锐化）"
-                    className="hidden h-8 border-transparent bg-white/10 px-2 text-[11px] font-medium text-white/90 hover:bg-white/20 sm:inline-flex sm:h-6 sm:px-2 sm:text-[10.5px]"
+                    className="hidden h-7 border-transparent bg-white/10 px-2 text-[10.5px] font-medium text-white/90 hover:bg-white/20 sm:inline-flex sm:h-6 sm:px-2"
                     options={ENHANCE_MODE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
                   />
                   <Select
@@ -2085,13 +2081,13 @@ export default function PlayerModal({
                     align="right"
                     placement="top"
                     title="倍速 (S/D)"
-                    className="h-8 border-transparent bg-white/10 px-2 text-[11px] font-medium tabular-nums text-white/90 hover:bg-white/20 sm:h-6 sm:px-2 sm:text-[10.5px]"
+                    className="h-7 border-transparent bg-white/10 px-1.5 text-[10.5px] font-medium tabular-nums text-white/90 hover:bg-white/20 sm:h-6 sm:px-2"
                     options={SPEEDS.map((s) => ({ value: s, label: `${s}x` }))}
                   />
                   <button
                     type="button"
                     onClick={toggleFullscreen}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 sm:h-6 sm:w-6"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 sm:h-6 sm:w-6"
                     title={effectiveFullscreen ? '退出全屏 (F / 双击)' : '全屏 (F / 双击)'}
                   >
                     {effectiveFullscreen ? <Minimize2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Maximize2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}

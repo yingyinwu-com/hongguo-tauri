@@ -466,7 +466,15 @@ pub async fn start_hot_update() -> Result<HotUpdateState, String> {
             let mut stream_ok = true;
             let mut r = resp;
             loop {
-                match r.chunk().await {
+                let chunk_res = match tokio::time::timeout(Duration::from_secs(20), r.chunk()).await {
+                    Ok(res) => res,
+                    Err(_) => {
+                        last_err = format!("{mirror_label} 读取超时，已切换备用镜像");
+                        stream_ok = false;
+                        break;
+                    }
+                };
+                match chunk_res {
                     Ok(Some(chunk)) => {
                         hasher.update(&chunk);
                         received += chunk.len() as u64;

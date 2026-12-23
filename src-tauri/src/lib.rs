@@ -404,10 +404,6 @@ async fn account_pull_history() -> Result<Vec<account::CloudHistoryItem>, String
 pub fn run() {
     tauri::Builder::default()
         .setup(|_app| {
-            #[cfg(target_os = "windows")]
-            if let Ok(exe) = std::env::current_exe() {
-                let _ = std::fs::remove_file(exe.with_extension("exe.old"));
-            }
             #[cfg(mobile)]
             {
                 use tauri::Manager;
@@ -415,7 +411,14 @@ pub fn run() {
                     ffmpeg::set_app_base_dir(dir);
                 }
             }
-            ffmpeg::ensure_local_stream_server();
+            // 将清理旧版文件与本地流媒体服务预热放入后台线程，避免阻塞首窗口创建
+            std::thread::spawn(|| {
+                #[cfg(target_os = "windows")]
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::fs::remove_file(exe.with_extension("exe.old"));
+                }
+                ffmpeg::ensure_local_stream_server();
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -86,7 +86,8 @@ jobs:
             echo "| macOS (Intel) | Intel 芯片 | [hongguo_${VER}_x64.dmg](${BASE}/hongguo_${VER}_x64.dmg) |"
             echo "| Linux (x64) | AppImage 免安装 | [hongguo_${VER}_amd64.AppImage](${BASE}/hongguo_${VER}_amd64.AppImage) |"
             echo "| Linux (x64) | deb 安装包 | [hongguo_${VER}_amd64.deb](${BASE}/hongguo_${VER}_amd64.deb) |"
-            echo "| Android (ARM64) | 安卓安装包（可直接安装） | [hongguo_${VER}_android-arm64.apk](${BASE}/hongguo_${VER}_android-arm64.apk) |"
+            echo "| Android (ARM64) | 手机 / 平板 / 新 TV（64 位轻量包） | [hongguo_${VER}_android-arm64.apk](${BASE}/hongguo_${VER}_android-arm64.apk) |"
+            echo "| Android (ARMv7) | 旧 TV 盒子 / 老手机（32 位轻量包） | [hongguo_${VER}_android-arm32.apk](${BASE}/hongguo_${VER}_android-arm32.apk) |"
             echo "| iOS (ARM64) | 无签名 IPA（巨魔/自签安装） | [hongguo_${VER}_ios-unsigned.ipa](${BASE}/hongguo_${VER}_ios-unsigned.ipa) |"
             echo "| 校验文件 | SHA-256 校验值 | [SHA256SUMS.txt](${BASE}/SHA256SUMS.txt) |"
             echo ""
@@ -163,6 +164,16 @@ jobs:
           gh release upload "${{ github.ref_name }}" @uploadFiles --clobber
 
   build-android:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rust_target: aarch64-linux-android
+            tauri_target: aarch64
+            abi_label: arm64
+          - rust_target: armv7-linux-androideabi
+            tauri_target: armv7
+            abi_label: arm32
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -181,13 +192,13 @@ jobs:
       - name: Install Rust stable with Android target
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: ${{ matrix.rust_target }}
 
       - name: Rust cache (Android)
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: android-aarch64
+          key: android-${{ matrix.abi_label }}
 
       - name: Setup Android SDK & NDK
         shell: bash
@@ -210,8 +221,8 @@ jobs:
       - name: Patch Android project (Cleartext HTTP & Media3/ExoPlayer native layer)
         run: python3 scripts/patch_android_project.py
 
-      - name: Build Android APK (ARM64)
-        run: npx tauri android build --apk --target aarch64
+      - name: Build Android APK (${{ matrix.abi_label }})
+        run: npx tauri android build --apk --target ${{ matrix.tauri_target }}
 
       - name: Package and sign APK
         shell: bash
@@ -229,7 +240,7 @@ jobs:
             exit 1
           fi
           echo "Found APK: $RAW_APK"
-          OUT_APK="dist-mobile/hongguo_${VER}_android-arm64.apk"
+          OUT_APK="dist-mobile/hongguo_${VER}_android-${{ matrix.abi_label }}.apk"
           BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           if "$BUILD_TOOLS/apksigner" verify "$RAW_APK" >/dev/null 2>&1; then
             cp "$RAW_APK" "$OUT_APK"
@@ -261,7 +272,7 @@ jobs:
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: android-apk
+          name: android-apk-${{ matrix.abi_label }}
           path: dist-mobile/*.apk
           if-no-files-found: error
 
@@ -356,7 +367,8 @@ jobs:
       - name: Download Android APK artifact
         uses: actions/download-artifact@v4
         with:
-          name: android-apk
+          pattern: android-apk-*
+          merge-multiple: true
           path: release-assets
 
       - name: Upload Android APK to GitHub Release

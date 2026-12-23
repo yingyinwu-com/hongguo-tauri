@@ -111,7 +111,8 @@ fn last_playback_error_store() -> &'static std::sync::RwLock<String> {
 }
 
 fn sanitize_error_text(raw: &str) -> String {
-    let re = regex::Regex::new(r#"https?://[^\s"'<>]+"#).unwrap();
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r#"https?://[^\s"'<>]+"#).unwrap());
     re.replace_all(raw, |caps: &regex::Captures| {
         if let Ok(u) = url::Url::parse(&caps[0]) {
             if let Some(h) = u.host_str() {
@@ -516,8 +517,13 @@ pub async fn fetch_app_episode_list(series_id: &str) -> Result<SeriesDetailRespo
                 continue;
             }
         };
-        if parsed.get("code").and_then(|v| v.as_i64()).unwrap_or(-1) != 0 {
-            last_err = "App 详情接口拒绝请求".to_string();
+        let code = parsed.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+        if code != 0 {
+            last_err = if code == 101104 {
+                "当前剧集分集目录暂不可用（错误码 101104）".to_string()
+            } else {
+                format!("App 详情接口拒绝请求（错误码 {code}）")
+            };
             continue;
         }
         let vd = match parsed.pointer("/data/video_data") {

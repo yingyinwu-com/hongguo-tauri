@@ -1,10 +1,21 @@
 <!doctype html>
-<html lang="zh-CN" class="dark">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="referrer" content="no-referrer" />
     <title>红果短剧 · 极速版</title>
+    <script>
+      (function () {
+        try {
+          var p = JSON.parse(localStorage.getItem('hg_tauri_prefs_v1') || '{}');
+          var t = p.theme || 'system';
+          var r = document.documentElement;
+          if (t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme:dark)').matches)) r.classList.add('dark');
+          else if (t === 'ink') r.classList.add('theme-ink');
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="bg-background text-foreground antialiased selection:bg-primary/30">
     <div id="root"></div>

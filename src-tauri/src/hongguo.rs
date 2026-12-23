@@ -225,7 +225,8 @@ fn decode_html_entities(input: &str) -> String {
 
 /// 从 SSR HTML 中安全提取 `_ROUTER_DATA = { ... }` JSON 对象（不执行任何脚本）
 fn read_router_data(html: &str) -> Result<Value, String> {
-    let re = Regex::new(r"(?:window\.)?_ROUTER_DATA\s*=\s*\{").unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"(?:window\.)?_ROUTER_DATA\s*=\s*\{").unwrap());
     let m = re
         .find(html)
         .ok_or_else(|| "来源页面未返回 _ROUTER_DATA 目录数据".to_string())?;
@@ -567,7 +568,7 @@ pub async fn search_hongguo(keyword: &str, page: u32) -> Result<SearchResponse, 
     }
     let pg = page.max(1);
     let url = format!("{SITE_ORIGIN}/api/search/result");
-    let data: Value = http_client()
+    let resp = http_client()
         .get(&url)
         .query(&[("aid", "8662"), ("query", kw), ("page", &pg.to_string())])
         .header("Referer", format!("{SITE_ORIGIN}/"))
@@ -575,9 +576,22 @@ pub async fn search_hongguo(keyword: &str, page: u32) -> Result<SearchResponse, 
         .header("Accept-Language", "zh-CN,zh;q=0.9")
         .send()
         .await
-        .map_err(|e| format!("搜索请求失败: {e}"))?
-        .json()
+        .map_err(|e| format!("搜索请求失败: {e}"))?;
+    let status = resp.status();
+    if status.as_u16() == 403 || status.as_u16() == 444 {
+        return Err(format!("网页搜索被拦截（HTTP {}）", status.as_u16()));
+    }
+    if !status.is_success() {
+        return Err(format!("搜索接口异常（HTTP {}）", status.as_u16()));
+    }
+    let raw_text = resp
+        .text()
         .await
+        .map_err(|e| format!("读取搜索结果失败: {e}"))?;
+    if raw_text.trim_start().starts_with('<') {
+        return Err("网页搜索返回异常页面（可能触发校验）".to_string());
+    }
+    let data: Value = serde_json::from_str(&raw_text)
         .map_err(|e| format!("解析搜索结果失败: {e}"))?;
 
     let mut seen = HashSet::new();
@@ -673,12 +687,20 @@ pub async fn fetch_series_detail(series_id: &str) -> Result<SeriesDetailResponse
         return Err("无效的剧集 ID".to_string());
     }
     let url = format!("{SITE_ORIGIN}/player/{sid}");
-    let html = http_client()
+    let resp = http_client()
         .get(&url)
         .header("Referer", format!("{SITE_ORIGIN}/"))
         .send()
         .await
-        .map_err(|e| format!("获取剧集详情失败: {e}"))?
+        .map_err(|e| format!("获取剧集详情失败: {e}"))?;
+    let status = resp.status();
+    if status.as_u16() == 403 || status.as_u16() == 444 {
+        return Err(format!("剧集详情网页被拦截（HTTP {}）", status.as_u16()));
+    }
+    if !status.is_success() {
+        return Err(format!("剧集详情网页异常（HTTP {}）", status.as_u16()));
+    }
+    let html = resp
         .text()
         .await
         .map_err(|e| format!("读取剧集详情失败: {e}"))?;

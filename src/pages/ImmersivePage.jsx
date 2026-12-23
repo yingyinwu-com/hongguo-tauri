@@ -143,6 +143,14 @@ export default function ImmersivePage({
   const suspendedRef = useRef(suspended);
   suspendedRef.current = suspended;
 
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    // 用 volume = 0 替代 muted 属性，规避部分 Windows 系统关闭动画时静音起播卡住的问题
+    v.muted = false;
+    v.volume = muted ? 0 : 1;
+  }, [muted, playUrl]);
+
   // 打开影院播放器时立即暂停沉浸刷剧背景视频，彻底杜绝双重播放
   useEffect(() => {
     if (suspended) {
@@ -495,7 +503,13 @@ export default function ImmersivePage({
     setDuration(dur);
 
     // 播放进度 >= 35% 且本剧尚未预取时，后台静默预取下一部剧第 1 集播放地址
-    if (dur > 0 && t / dur >= 0.35 && currentDrama?.series_id && delayedPrefetchDoneRef.current !== currentDrama.series_id) {
+    // 按进度百分比或真实剩余秒数取先到者预取下一部，避免高倍速或短视频切剧等待
+    if (
+      dur > 0 &&
+      (t / dur >= 0.35 || (t >= 2 && dur - t <= 20)) &&
+      currentDrama?.series_id &&
+      delayedPrefetchDoneRef.current !== currentDrama.series_id
+    ) {
       delayedPrefetchDoneRef.current = currentDrama.series_id;
       const nextDrama = dramas[currentIndex + 1];
       if (nextDrama) prefetchNextMedia(nextDrama);
@@ -745,21 +759,22 @@ export default function ImmersivePage({
           })}
         </div>
 
-        <div className="flex items-center justify-between gap-1.5 md:justify-end">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 md:justify-end">
           <button
             type="button"
             onClick={() => setAfterEpMode((m) => (m === 'next-ep' ? 'next-drama' : 'next-ep'))}
-            className="inline-flex h-7 items-center gap-1.5 rounded-full border border-white/12 bg-black/65 px-2.5 text-[11px] font-medium text-white/90 transition-colors hover:bg-black/75 md:h-8 md:bg-black/70 md:px-3"
+            className="inline-flex h-7 max-w-full shrink-0 items-center gap-1 rounded-full border border-white/12 bg-black/65 px-2.5 text-[11px] font-medium whitespace-nowrap text-white/90 transition-colors hover:bg-black/75 md:h-8 md:gap-1.5 md:bg-black/70 md:px-3"
             title="切换本集播完后的默认动作"
           >
-            <Repeat className="h-3 w-3 text-primary md:h-3.5 md:w-3.5" />
-            <span>{afterEpMode === 'next-ep' ? '播完连播下集' : '播完自动刷下剧'}</span>
+            <Repeat className="h-3 w-3 shrink-0 text-primary md:h-3.5 md:w-3.5" />
+            <span className="sm:hidden">{afterEpMode === 'next-ep' ? '连播下集' : '自动刷剧'}</span>
+            <span className="hidden sm:inline">{afterEpMode === 'next-ep' ? '播完连播下集' : '播完自动刷下剧'}</span>
           </button>
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={cycleSpeed}
-              className="inline-flex h-7 min-w-[44px] items-center justify-center rounded-full border border-white/12 bg-black/65 px-2.5 text-[11px] font-semibold tabular-nums text-white/95 transition-colors hover:bg-black/75 md:h-8 md:bg-black/70"
+              className="inline-flex h-7 min-w-[42px] items-center justify-center rounded-full border border-white/12 bg-black/65 px-2 text-[11px] font-semibold tabular-nums whitespace-nowrap text-white/95 transition-colors hover:bg-black/75 md:h-8 md:min-w-[44px] md:bg-black/70 md:px-2.5"
               title="点击切换倍速（Z 减速 / X 加速，与影院播放器同步）"
             >
               {speed}x
@@ -767,7 +782,7 @@ export default function ImmersivePage({
             <button
               type="button"
               onClick={toggleFit}
-              className="inline-flex h-7 items-center gap-1.5 rounded-full border border-white/12 bg-black/65 px-2.5 text-[11px] font-medium text-white/90 transition-colors hover:bg-black/75 md:h-8 md:bg-black/70 md:px-3"
+              className="inline-flex h-7 items-center gap-1 rounded-full border border-white/12 bg-black/65 px-2.5 text-[11px] font-medium whitespace-nowrap text-white/90 transition-colors hover:bg-black/75 md:h-8 md:gap-1.5 md:bg-black/70 md:px-3"
               title="切换画面适应/铺满"
             >
               <Monitor className="h-3 w-3 md:h-3.5 md:w-3.5" />
@@ -841,7 +856,6 @@ export default function ImmersivePage({
                     crossOrigin="anonymous"
                     autoPlay={!suspended}
                     playsInline
-                    muted={muted}
                     style={immersiveCssFilter !== 'none' ? { filter: immersiveCssFilter } : undefined}
                     onClick={() => {
                       if (Date.now() - lastSwipeAtRef.current < 280) return;
@@ -1048,10 +1062,10 @@ export default function ImmersivePage({
               )}
             </div>
 
-            {/* 右侧悬浮交互操作栏（手机端贴合右下角悬浮，桌面端独立列） */}
+            {/* 右侧悬浮交互操作栏（手机端贴合右下角自适应限高防撞顶，桌面端独立列） */}
             <div
               data-no-swipe="true"
-              className="absolute bottom-14 right-2.5 z-20 flex flex-col items-center gap-2.5 md:static md:bottom-auto md:right-auto md:gap-3"
+              className="no-scrollbar absolute bottom-16 right-2 z-20 flex max-h-[calc(100%-5.5rem)] flex-col items-center gap-1.5 overflow-y-auto py-0.5 md:static md:bottom-auto md:right-auto md:max-h-none md:gap-3 md:overflow-visible md:py-0"
             >
               <button
                 type="button"
@@ -1067,94 +1081,94 @@ export default function ImmersivePage({
                 type="button"
                 onClick={() => onToggleFavorite?.({ ...currentDrama, source: currentDrama.source || 'hongguo' })}
                 title={isFavorited ? '取消收藏' : '加入收藏'}
-                className="group flex flex-col items-center gap-0.5 md:gap-1"
+                className="group flex shrink-0 flex-col items-center gap-0.5 md:gap-1"
               >
-                <span className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all md:h-11 md:w-11 ${
+                <span className={`flex h-9 w-9 items-center justify-center rounded-full border transition-all md:h-11 md:w-11 ${
                   isFavorited
                     ? 'border-primary/60 bg-primary text-white shadow-lg shadow-primary/35'
                     : 'border-white/15 bg-black/50 text-white backdrop-blur-sm hover:bg-black/70 md:bg-black/45'
                 }`}>
-                  <Heart className={`h-[18px] w-[18px] md:h-5 md:w-5 ${isFavorited ? 'fill-current' : ''}`} />
+                  <Heart className={`h-4 w-4 md:h-5 md:w-5 ${isFavorited ? 'fill-current' : ''}`} />
                 </span>
-                <span className="text-[10px] text-white/90 drop-shadow md:text-white/75">{isFavorited ? '已藏' : '收藏'}</span>
+                <span className="text-[9.5px] leading-none text-white/90 drop-shadow md:text-[10px] md:text-white/75">{isFavorited ? '已藏' : '收藏'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setDrawer((cur) => (cur === 'episodes' ? null : 'episodes'))}
                 title="选集 (E)"
-                className="flex flex-col items-center gap-0.5 md:gap-1"
+                className="flex shrink-0 flex-col items-center gap-0.5 md:gap-1"
               >
-                <span className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all md:h-11 md:w-11 ${
+                <span className={`flex h-9 w-9 items-center justify-center rounded-full border transition-all md:h-11 md:w-11 ${
                   drawer === 'episodes' ? 'border-white/40 bg-white text-zinc-950' : 'border-white/15 bg-black/50 text-white backdrop-blur-sm hover:bg-black/70 md:bg-black/45'
                 }`}>
-                  <ListVideo className="h-[18px] w-[18px] md:h-5 md:w-5" />
+                  <ListVideo className="h-4 w-4 md:h-5 md:w-5" />
                 </span>
-                <span className="text-[10px] text-white/90 drop-shadow md:text-white/75">{detail?.episodes?.length ? `${detail.episodes.length}集` : '选集'}</span>
+                <span className="text-[9.5px] leading-none text-white/90 drop-shadow md:text-[10px] md:text-white/75">{detail?.episodes?.length ? `${detail.episodes.length}集` : '选集'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setDrawer((cur) => (cur === 'comments' ? null : 'comments'))}
                 title="评论 (C)"
-                className="flex flex-col items-center gap-0.5 md:gap-1"
+                className="flex shrink-0 flex-col items-center gap-0.5 md:gap-1"
               >
-                <span className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all md:h-11 md:w-11 ${
+                <span className={`flex h-9 w-9 items-center justify-center rounded-full border transition-all md:h-11 md:w-11 ${
                   drawer === 'comments' ? 'border-white/40 bg-white text-zinc-950' : 'border-white/15 bg-black/50 text-white backdrop-blur-sm hover:bg-black/70 md:bg-black/45'
                 }`}>
-                  <MessageSquare className="h-[18px] w-[18px] md:h-5 md:w-5" />
+                  <MessageSquare className="h-4 w-4 md:h-5 md:w-5" />
                 </span>
-                <span className="text-[10px] text-white/90 drop-shadow md:text-white/75">评论</span>
+                <span className="text-[9.5px] leading-none text-white/90 drop-shadow md:text-[10px] md:text-white/75">评论</span>
               </button>
 
               <button
                 type="button"
                 onClick={toggleDanmaku}
                 title="开关弹幕 (D)"
-                className="flex flex-col items-center gap-0.5 md:gap-1"
+                className="flex shrink-0 flex-col items-center gap-0.5 md:gap-1"
               >
-                <span className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all md:h-11 md:w-11 ${
+                <span className={`flex h-9 w-9 items-center justify-center rounded-full border transition-all md:h-11 md:w-11 ${
                   prefs.danmakuEnabled ? 'border-primary/50 bg-primary/30 text-primary backdrop-blur-sm md:bg-primary/25' : 'border-white/15 bg-black/50 text-white/80 backdrop-blur-sm hover:bg-black/70 md:bg-black/45 md:text-white/70'
                 }`}>
-                  <Sparkles className="h-[18px] w-[18px] md:h-5 md:w-5" />
+                  <Sparkles className="h-4 w-4 md:h-5 md:w-5" />
                 </span>
-                <span className="text-[10px] text-white/90 drop-shadow md:text-white/75">弹幕</span>
+                <span className="text-[9.5px] leading-none text-white/90 drop-shadow md:text-[10px] md:text-white/75">弹幕</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setMuted((v) => !v)}
                 title="静音 (M)"
-                className="flex flex-col items-center gap-0.5 md:gap-1"
+                className="flex shrink-0 flex-col items-center gap-0.5 md:gap-1"
               >
-                <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-sm transition-all hover:bg-black/70 md:h-11 md:w-11 md:bg-black/70">
-                  {muted ? <VolumeX className="h-[18px] w-[18px] text-amber-400 md:h-5 md:w-5" /> : <Volume2 className="h-[18px] w-[18px] md:h-5 md:w-5" />}
+                <span className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-sm transition-all hover:bg-black/70 md:h-11 md:w-11 md:bg-black/70">
+                  {muted ? <VolumeX className="h-4 w-4 text-amber-400 md:h-5 md:w-5" /> : <Volume2 className="h-4 w-4 md:h-5 md:w-5" />}
                 </span>
-                <span className="text-[10px] text-white/90 drop-shadow md:text-white/75">{muted ? '静音' : '声音'}</span>
+                <span className="text-[9.5px] leading-none text-white/90 drop-shadow md:text-[10px] md:text-white/75">{muted ? '静音' : '声音'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleDownloadCurrent}
                 title="下载当前集"
-                className="flex flex-col items-center gap-0.5 md:gap-1"
+                className="flex shrink-0 flex-col items-center gap-0.5 md:gap-1"
               >
-                <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-sm transition-all hover:bg-black/70 md:h-11 md:w-11 md:bg-black/70">
+                <span className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-sm transition-all hover:bg-black/70 md:h-11 md:w-11 md:bg-black/70">
                   <Download className="h-4 w-4 md:h-4.5 md:w-4.5" />
                 </span>
-                <span className="text-[10px] text-white/90 drop-shadow md:text-white/75">下载</span>
+                <span className="text-[9.5px] leading-none text-white/90 drop-shadow md:text-[10px] md:text-white/75">下载</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => openInFullPlayer({ ...currentDrama, source: currentDrama.source || 'hongguo' })}
                 title="在完整影院播放器中打开（支持倍速/转码/置顶/画中画）"
-                className="flex flex-col items-center gap-0.5 md:gap-1"
+                className="flex shrink-0 flex-col items-center gap-0.5 md:gap-1"
               >
-                <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-sm transition-all hover:bg-white hover:text-zinc-950 md:h-11 md:w-11 md:bg-black/70">
+                <span className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-sm transition-all hover:bg-white hover:text-zinc-950 md:h-11 md:w-11 md:bg-black/70">
                   <Maximize2 className="h-4 w-4 md:h-4.5 md:w-4.5" />
                 </span>
-                <span className="text-[10px] text-white/90 drop-shadow md:text-white/75">影院</span>
+                <span className="text-[9.5px] leading-none text-white/90 drop-shadow md:text-[10px] md:text-white/75">影院</span>
               </button>
 
               <button

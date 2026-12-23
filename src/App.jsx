@@ -6,10 +6,6 @@ import {
   Heart,
   Download,
   Settings,
-  Moon,
-  Sun,
-  BookOpen,
-  Monitor,
   Play,
   Loader2,
   Sparkles,
@@ -20,11 +16,13 @@ import {
   Clapperboard,
   PanelLeftClose,
   PanelLeftOpen,
+  Tv,
 } from 'lucide-react';
 import { checkForUpdates, getAccountStatus, refreshAccountProfile } from './lib/api';
 import { getFavorites, getPrefs, getReservations, markFavoriteSeen, savePrefs, toggleFavorite } from './lib/storage';
-import AccountModal from './components/AccountModal.jsx';
-import ContextMenu from './components/ContextMenu.jsx';
+import { setManualTvMode } from './lib/nativePlayer';
+const AccountModal = lazy(() => import('./components/AccountModal.jsx'));
+const ContextMenu = lazy(() => import('./components/ContextMenu.jsx'));
 
 // 按路由懒加载，确保首屏冷启动极快
 const BrowsePage = lazy(() => import('./pages/BrowsePage.jsx'));
@@ -74,14 +72,6 @@ const TAB_TITLE = {
   favorites: '我的收藏',
   diagnostics: '播放诊断',
   settings: '偏好设置',
-};
-
-const THEME_CYCLE = ['dark', 'light', 'ink', 'system'];
-const THEME_META = {
-  dark: { label: '深色', icon: Moon },
-  light: { label: '浅色', icon: Sun },
-  ink: { label: '墨水', icon: BookOpen },
-  system: { label: '系统', icon: Monitor },
 };
 
 function applyThemeClass(theme) {
@@ -174,11 +164,6 @@ export default function App() {
     setPrefs(savePrefs(patch));
   }, []);
 
-  const cycleTheme = () => {
-    const idx = THEME_CYCLE.indexOf(prefs.theme);
-    handleUpdatePrefs({ theme: THEME_CYCLE[(idx + 1) % THEME_CYCLE.length] });
-  };
-
   const favoriteIds = useMemo(() => new Set(favorites.map((item) => item.series_id)), [favorites]);
   const updatedFavCount = useMemo(
     () => favorites.filter((item) => Number(item.new_episodes) > 0 || item.sequel_hint).length + reservationCount,
@@ -205,9 +190,6 @@ export default function App() {
     setActiveTab('immersive');
   }, []);
 
-  const themeInfo = THEME_META[prefs.theme] || THEME_META.dark;
-  const ThemeIcon = themeInfo.icon;
-
   return (
     <div className="ambient-bg fixed inset-0 flex h-[100dvh] w-full overflow-hidden bg-background text-foreground">
       {/* 现代毛玻璃侧边导航 */}
@@ -216,17 +198,39 @@ export default function App() {
           sidebarCollapsed ? 'w-[68px] px-2' : 'w-[212px] px-3'
         }`}
       >
-        <div className={`mb-6 flex items-center ${sidebarCollapsed ? 'justify-center px-0' : 'gap-2.5 px-2'}`}>
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary via-rose-500 to-orange-400 text-white shadow-md shadow-primary/25">
-            <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
-          </div>
-          {!sidebarCollapsed && (
-            <div className="min-w-0 leading-tight">
-              <div className="flex items-center gap-1">
-                <span className="truncate text-[14px] font-semibold tracking-tight">红果短剧</span>
+        <div className={`mb-6 flex items-center ${sidebarCollapsed ? 'justify-center px-0' : 'justify-between gap-2 px-2'}`}>
+          {sidebarCollapsed ? (
+            <button
+              type="button"
+              onClick={() => handleUpdatePrefs({ sidebarCollapsed: false })}
+              title="点击展开菜单"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary via-rose-500 to-orange-400 text-white shadow-md shadow-primary/25 transition-transform hover:scale-105"
+            >
+              <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+            </button>
+          ) : (
+            <>
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary via-rose-500 to-orange-400 text-white shadow-md shadow-primary/25">
+                  <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+                </div>
+                <div className="min-w-0 leading-tight">
+                  <div className="flex items-center gap-1">
+                    <span className="truncate text-[14px] font-semibold tracking-tight">红果短剧</span>
+                  </div>
+                  <span className="text-[10px] font-medium tracking-wide text-muted-foreground">极速影院</span>
+                </div>
               </div>
-              <span className="text-[10px] font-medium tracking-wide text-muted-foreground">极速影院</span>
-            </div>
+              <button
+                type="button"
+                onClick={() => handleUpdatePrefs({ sidebarCollapsed: true })}
+                title="收起菜单"
+                aria-label="收起菜单"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-secondary/80 hover:text-foreground"
+              >
+                <PanelLeftClose className="h-4 w-4" />
+              </button>
+            </>
           )}
         </div>
 
@@ -283,25 +287,17 @@ export default function App() {
         </nav>
 
         <div className="mt-3 space-y-2">
-          <button
-            type="button"
-            onClick={() => handleUpdatePrefs({ sidebarCollapsed: !sidebarCollapsed })}
-            title={sidebarCollapsed ? '展开菜单' : '收起菜单'}
-            className={`flex w-full items-center rounded-xl border border-border/70 bg-background/50 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground ${
-              sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
-            }`}
-          >
-            {sidebarCollapsed ? (
+          {sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={() => handleUpdatePrefs({ sidebarCollapsed: false })}
+              title="展开菜单"
+              aria-label="展开菜单"
+              className="flex w-full items-center justify-center rounded-xl border border-border/70 bg-background/50 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            >
               <PanelLeftOpen className="h-4 w-4" />
-            ) : (
-              <>
-                <span className="flex items-center gap-2">
-                  <PanelLeftClose className="h-3.5 w-3.5" />
-                  <span>收起菜单</span>
-                </span>
-              </>
-            )}
-          </button>
+            </button>
+          )}
 
           <button
             type="button"
@@ -336,15 +332,16 @@ export default function App() {
 
           <div className="rounded-xl border border-border/70 bg-background/50 p-1.5">
             <button
-              onClick={cycleTheme}
+              type="button"
+              onClick={() => setManualTvMode(true)}
               className={`flex w-full items-center rounded-lg py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary ${
                 sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2'
               }`}
-              title={`切换外观主题（当前：${themeInfo.label}）`}
+              title="切换至 TV 影院模式"
             >
               <span className="flex items-center gap-2">
-                <ThemeIcon className="h-3.5 w-3.5 text-primary" />
-                {!sidebarCollapsed && <span>{themeInfo.label}外观</span>}
+                <Tv className="h-3.5 w-3.5 text-primary" />
+                {!sidebarCollapsed && <span>TV 模式</span>}
               </span>
               {!sidebarCollapsed && <Sparkles className="h-3 w-3 text-muted-foreground" />}
             </button>
@@ -570,69 +567,75 @@ export default function App() {
         </Suspense>
       )}
 
-      <AccountModal
-        open={accountOpen}
-        status={accountStatus}
-        onClose={() => setAccountOpen(false)}
-        onStatusChange={setAccountStatus}
-        onDataSynced={handleDataSynced}
-      />
+      {accountOpen && (
+        <Suspense fallback={null}>
+          <AccountModal
+            open={accountOpen}
+            status={accountStatus}
+            onClose={() => setAccountOpen(false)}
+            onStatusChange={setAccountStatus}
+            onDataSynced={handleDataSynced}
+          />
+        </Suspense>
+      )}
 
       {globalMenu && (
-        <ContextMenu
-          x={globalMenu.x}
-          y={globalMenu.y}
-          onClose={() => setGlobalMenu(null)}
-          items={[
-            {
-              label: '发现热播',
-              icon: Flame,
-              onClick: () => setActiveTab('browse'),
-            },
-            {
-              label: '热播推荐',
-              icon: Sparkles,
-              onClick: () => setActiveTab('recommend'),
-            },
-            {
-              label: '沉浸刷剧',
-              icon: Clapperboard,
-              onClick: () => setActiveTab('immersive'),
-            },
-            {
-              label: '搜索短剧',
-              icon: Search,
-              onClick: () => setActiveTab('search'),
-            },
-            {
-              label: '下载管理',
-              icon: Download,
-              onClick: () => setActiveTab('downloads'),
-            },
-            { type: 'divider' },
-            {
-              label: `切换外观（当前：${themeInfo.label}）`,
-              icon: ThemeIcon,
-              onClick: cycleTheme,
-            },
-            {
-              label: '播放诊断',
-              icon: Activity,
-              onClick: () => setActiveTab('diagnostics'),
-            },
-            {
-              label: '偏好设置',
-              icon: Settings,
-              onClick: () => setActiveTab('settings'),
-            },
-            { type: 'divider' },
-            {
-              label: '刷新当前界面',
-              icon: RefreshCw,
-              onClick: () => window.location.reload(),
-            },
-          ]}
-        />
+        <Suspense fallback={null}>
+          <ContextMenu
+            x={globalMenu.x}
+            y={globalMenu.y}
+            onClose={() => setGlobalMenu(null)}
+            items={[
+              {
+                label: '发现热播',
+                icon: Flame,
+                onClick: () => setActiveTab('browse'),
+              },
+              {
+                label: '热播推荐',
+                icon: Sparkles,
+                onClick: () => setActiveTab('recommend'),
+              },
+              {
+                label: '沉浸刷剧',
+                icon: Clapperboard,
+                onClick: () => setActiveTab('immersive'),
+              },
+              {
+                label: '搜索短剧',
+                icon: Search,
+                onClick: () => setActiveTab('search'),
+              },
+              {
+                label: '下载管理',
+                icon: Download,
+                onClick: () => setActiveTab('downloads'),
+              },
+              { type: 'divider' },
+              {
+                label: '切换至 TV 模式',
+                icon: Tv,
+                onClick: () => setManualTvMode(true),
+              },
+              {
+                label: '播放诊断',
+                icon: Activity,
+                onClick: () => setActiveTab('diagnostics'),
+              },
+              {
+                label: '偏好设置',
+                icon: Settings,
+                onClick: () => setActiveTab('settings'),
+              },
+              { type: 'divider' },
+              {
+                label: '刷新当前界面',
+                icon: RefreshCw,
+                onClick: () => window.location.reload(),
+              },
+            ]}
+          />
+        </Suspense>
       )}
     </div>
   );
