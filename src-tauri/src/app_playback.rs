@@ -147,6 +147,10 @@ fn media_dl_client() -> &'static Client {
         DIRECT.get_or_init(|| {
             Client::builder()
                 .no_proxy()
+                .tcp_nodelay(true)
+                .connect_timeout(Duration::from_secs(6))
+                .pool_max_idle_per_host(8)
+                .pool_idle_timeout(Duration::from_secs(90))
                 .timeout(Duration::from_secs(60))
                 .build()
                 .expect("failed to build direct media download client")
@@ -154,6 +158,10 @@ fn media_dl_client() -> &'static Client {
     } else {
         SYSTEM.get_or_init(|| {
             Client::builder()
+                .tcp_nodelay(true)
+                .connect_timeout(Duration::from_secs(6))
+                .pool_max_idle_per_host(8)
+                .pool_idle_timeout(Duration::from_secs(90))
                 .timeout(Duration::from_secs(60))
                 .build()
                 .expect("failed to build media download client")
@@ -168,6 +176,10 @@ fn playback_client() -> &'static Client {
         DIRECT.get_or_init(|| {
             Client::builder()
                 .no_proxy()
+                .tcp_nodelay(true)
+                .connect_timeout(Duration::from_secs(6))
+                .pool_max_idle_per_host(8)
+                .pool_idle_timeout(Duration::from_secs(90))
                 .timeout(Duration::from_secs(12))
                 .gzip(true)
                 .build()
@@ -176,6 +188,10 @@ fn playback_client() -> &'static Client {
     } else {
         SYSTEM.get_or_init(|| {
             Client::builder()
+                .tcp_nodelay(true)
+                .connect_timeout(Duration::from_secs(6))
+                .pool_max_idle_per_host(8)
+                .pool_idle_timeout(Duration::from_secs(90))
                 .timeout(Duration::from_secs(12))
                 .gzip(true)
                 .build()
@@ -1425,9 +1441,10 @@ pub async fn prepare_playable_response(mut resp: PlayUrlResponse) -> Result<Play
         };
         let dl_ua = build_app_ua(&crate::app_search::current_profile(), "71332", true);
 
-        // 优先走流式 CENC Range 实时解密代理（首轮仅探测 512 KiB，零落盘秒开）
+        // 优先走流式 CENC Range 实时解密代理（首轮仅探测 256 KiB，零落盘秒开）
+        // 仅在 HTTP 403/401 时重试空 Referer，遇到 mvex/moof 等结构性原因立即回退
         for ref_try in [referer.as_str(), ""] {
-            if let Ok((stream_url, detected_codec)) = crate::cenc_stream::register_cenc_stream(
+            match crate::cenc_stream::register_cenc_stream(
                 resp.url.clone(),
                 ref_try.to_string(),
                 dl_ua.clone(),
@@ -1436,14 +1453,23 @@ pub async fn prepare_playable_response(mut resp: PlayUrlResponse) -> Result<Play
             )
             .await
             {
-                if !detected_codec.is_empty() {
-                    resp.codec = detected_codec;
+                Ok((stream_url, detected_codec)) => {
+                    if !detected_codec.is_empty() {
+                        resp.codec = detected_codec;
+                    }
+                    resp.url = stream_url;
+                    resp.has_spade_a = false;
+                    resp.spade_a = None;
+                    resp.local_path = None;
+                    return Ok(resp);
                 }
-                resp.url = stream_url;
-                resp.has_spade_a = false;
-                resp.spade_a = None;
-                resp.local_path = None;
-                return Ok(resp);
+                Err(e) => {
+                    let retry_empty_ref = !ref_try.is_empty()
+                        && (e.contains("HTTP 403") || e.contains("HTTP 401"));
+                    if !retry_empty_ref {
+                        break;
+                    }
+                }
             }
         }
 

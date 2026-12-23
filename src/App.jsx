@@ -476,6 +476,7 @@ export default function App() {
               <ImmersivePage
                 initialFeed={immersiveFeed}
                 favoriteIds={favoriteIds}
+                suspended={Boolean(selectedDrama)}
                 onToggleFavorite={handleToggleFavorite}
                 onOpenFullPlayer={setSelectedDrama}
               />

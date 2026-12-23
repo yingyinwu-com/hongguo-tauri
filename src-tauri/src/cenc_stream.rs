@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::mp4_decrypt::{lower_hevc_level, HevcSample, HevcSampleCursor};
 
-const CENC_PROBE_SIZE: u64 = 512 * 1024;
+const CENC_PROBE_SIZE: u64 = 256 * 1024;
 const CENC_MAX_MOOV_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_CENC_SESSIONS: usize = 24;
 const CENC_SESSION_TTL: Duration = Duration::from_secs(30 * 60);

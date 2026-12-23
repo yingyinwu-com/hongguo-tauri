@@ -38,6 +38,7 @@ import ContextMenu from '../components/ContextMenu.jsx';
 import Select from '../components/Select.jsx';
 import {
   addDownloads,
+  browseCatalog,
   downloadFfmpeg,
   getAppSettings,
   getComments,
@@ -139,6 +140,7 @@ export default function PlayerModal({
   const [rotatingFp, setRotatingFp] = useState(false);
   const [loopSingle, setLoopSingle] = useState(false);
   const [videoMenu, setVideoMenu] = useState(null);
+  const [autoNextDrama, setAutoNextDrama] = useState(null); // { target, label, seconds }
 
   const videoRef = useRef(null);
   const stageRef = useRef(null);
@@ -147,6 +149,9 @@ export default function PlayerModal({
   const hoveringControlsRef = useRef(false);
   const clickPlayTimerRef = useRef(null);
   const lastUiTimeRef = useRef(-1);
+  const autoTranscodeRef = useRef(null);
+  const autoNextTimerRef = useRef(null);
+  const volumeDraggingRef = useRef(false);
   const lastSaveRef = useRef(0);
   const pendingSeekRef = useRef(0);
   const pendingSeekTailRef = useRef(false);
@@ -231,9 +236,14 @@ export default function PlayerModal({
   const hasPrevEp = currentEpIndex > 0;
   const hasNextEp = currentEpIndex >= 0 && detail?.episodes ? currentEpIndex < detail.episodes.length - 1 : false;
 
-  // 切换新剧时自动从迷你小屏恢复大屏播放
+  // 切换新剧时自动从迷你小屏恢复大屏播放并取消旧的自动切剧倒计时
   useEffect(() => {
     setMinimized(false);
+    setAutoNextDrama(null);
+    if (autoNextTimerRef.current) {
+      clearInterval(autoNextTimerRef.current);
+      autoNextTimerRef.current = null;
+    }
   }, [drama.series_id]);
 
   // 选集列表自动跟随当前播放集数滚动
@@ -412,6 +422,7 @@ export default function PlayerModal({
       if (hevcPollTimerRef.current) clearInterval(hevcPollTimerRef.current);
       if (holdRightTimerRef.current) clearTimeout(holdRightTimerRef.current);
       if (clickPlayTimerRef.current) clearTimeout(clickPlayTimerRef.current);
+      if (autoNextTimerRef.current) clearInterval(autoNextTimerRef.current);
     };
   }, []);
 
@@ -425,6 +436,11 @@ export default function PlayerModal({
     if (hevcCheckTimerRef.current) clearTimeout(hevcCheckTimerRef.current);
     setLoadingPlay(true);
     setActiveDanmaku([]);
+    setAutoNextDrama(null);
+    if (autoNextTimerRef.current) {
+      clearInterval(autoNextTimerRef.current);
+      autoNextTimerRef.current = null;
+    }
     firedDanmakuRef.current = new Set();
     lastTimeRef.current = 0;
     prewarmedVidRef.current = '';
@@ -432,9 +448,18 @@ export default function PlayerModal({
     pendingSeekTailRef.current = seekTail;
 
     try {
+      const settingsPromise =
+        autoTranscodeRef.current !== null
+          ? Promise.resolve({ autoTranscodeHevc: autoTranscodeRef.current })
+          : getAppSettings()
+              .then((s) => {
+                autoTranscodeRef.current = Boolean(s?.autoTranscodeHevc);
+                return s;
+              })
+              .catch(() => ({ autoTranscodeHevc: false }));
       const [res, settings] = await Promise.all([
         getPlayUrl(seriesId, ep.vid),
-        getAppSettings().catch(() => ({ autoTranscodeHevc: false })),
+        settingsPromise,
       ]);
       if (res.has_spade_a) {
         setError('该集片源暂未完成解密，请重试或切换其他集数');
@@ -897,28 +922,124 @@ export default function PlayerModal({
     showToast(reserved ? '已加入预约提醒' : '已取消预约');
   }, [detail, drama, showToast]);
 
-  const handleEnded = () => {
+  const cancelAutoNextDrama = useCallback(() => {
+    if (autoNextTimerRef.current) {
+      clearInterval(autoNextTimerRef.current);
+      autoNextTimerRef.current = null;
+    }
+    setAutoNextDrama(null);
+  }, []);
+
+  const startAutoNextCountdown = useCallback((target, label) => {
+    if (!target?.series_id || !onSwitchDrama) return;
+    if (autoNextTimerRef.current) {
+      clearInterval(autoNextTimerRef.current);
+      autoNextTimerRef.current = null;
+    }
+    setAutoNextDrama({ target, label, seconds: 3 });
+    autoNextTimerRef.current = setInterval(() => {
+      setAutoNextDrama((cur) => {
+        if (!cur) {
+          if (autoNextTimerRef.current) {
+            clearInterval(autoNextTimerRef.current);
+            autoNextTimerRef.current = null;
+          }
+          return null;
+        }
+        if (cur.seconds <= 1) {
+          if (autoNextTimerRef.current) {
+            clearInterval(autoNextTimerRef.current);
+            autoNextTimerRef.current = null;
+          }
+          setTimeout(() => handleSwitchTargetDrama(cur.target), 0);
+          return null;
+        }
+        return { ...cur, seconds: cur.seconds - 1 };
+      });
+    }, 1000);
+  }, [onSwitchDrama, handleSwitchTargetDrama]);
+
+  const handleEnded = async () => {
     if (!autoNext || !detail?.episodes || !currentEp) return;
     const idx = detail.episodes.findIndex((e) => e.vid === currentEp.vid);
     const nextEp = detail.episodes[idx + 1];
     if (nextEp) {
+      showToast(`即将播放第 ${nextEp.index} 集`);
       loadEpisode(detail.series_id, nextEp, 0);
       return;
     }
-    // 播完本季最后一集：自动衔接已上线的下一季第 1 集
-    if (seasons.length > 1 && onSwitchDrama) {
+    if (!onSwitchDrama) {
+      showToast('全剧已播完');
+      return;
+    }
+    // 1. 播完本季最后一集：优先衔接已上线的下一季第 1 集（3 秒倒计时提醒）
+    if (seasons.length > 1) {
       const sIdx = seasons.findIndex((s) => s.series_id === detail.series_id);
       const nextSeason = seasons.slice(sIdx + 1).find((s) => !s.upcoming && s.series_id !== detail.series_id);
       if (nextSeason) {
-        showToast(`本季已播完，自动连播 ${nextSeason.label || nextSeason.series_title}`);
-        handleSwitchTargetDrama({
-          series_id: nextSeason.series_id,
-          series_title: nextSeason.series_title,
-          cover: nextSeason.cover || detail.cover || drama.cover || '',
-          episode_count: nextSeason.episode_count,
-          source: 'hongguo',
-        });
+        startAutoNextCountdown(
+          {
+            series_id: nextSeason.series_id,
+            series_title: nextSeason.series_title,
+            cover: nextSeason.cover || detail.cover || drama.cover || '',
+            episode_count: nextSeason.episode_count,
+            source: 'hongguo',
+          },
+          `本季已播完，即将连播 ${nextSeason.label || nextSeason.series_title}`
+        );
+        return;
       }
+    }
+    // 2. 播完全剧最后一集：优先从相关作品（推荐 / 同作者 / 同原著改编）中随机挑选；无相关作品则随机频道随机页随机抽一部（不按榜单顺序切）
+    const seenIds = new Set([String(detail.series_id)]);
+    const relatedPool = [
+      ...(related?.recommends || []),
+      ...(related?.author_works || []),
+      ...(related?.adaptations || []),
+    ].filter((r) => {
+      const id = String(r?.series_id || '');
+      if (!id || seenIds.has(id) || r?.current) return false;
+      seenIds.add(id);
+      return true;
+    });
+
+    let nextDrama = null;
+    let pickReason = '相关推荐';
+    if (relatedPool.length > 0) {
+      nextDrama = relatedPool[Math.floor(Math.random() * relatedPool.length)];
+    } else {
+      showToast('全剧已播完，正在随机挑选下一部剧...');
+      pickReason = '随机推荐';
+      const channels = ['real-drama', 'comic-drama', 'ai-drama'];
+      const randChannel = channels[Math.floor(Math.random() * channels.length)];
+      const randPage = Math.floor(Math.random() * 4) + 1;
+      try {
+        let res = await browseCatalog({ source: 'hongguo', category: randChannel, genre: '', page: randPage });
+        let candidates = (res?.results || []).filter((r) => r?.series_id && String(r.series_id) !== String(detail.series_id));
+        if (candidates.length === 0 && randPage > 1) {
+          res = await browseCatalog({ source: 'hongguo', category: randChannel, genre: '', page: 1 });
+          candidates = (res?.results || []).filter((r) => r?.series_id && String(r.series_id) !== String(detail.series_id));
+        }
+        if (candidates.length > 0) {
+          nextDrama = candidates[Math.floor(Math.random() * candidates.length)];
+        }
+      } catch {
+        nextDrama = null;
+      }
+    }
+    if (nextDrama) {
+      startAutoNextCountdown(
+        {
+          series_id: nextDrama.series_id,
+          series_title: nextDrama.series_title,
+          cover: nextDrama.cover || '',
+          episode_count: nextDrama.episode_count || 0,
+          source: nextDrama.source || 'hongguo',
+        },
+        `全剧已播完，${pickReason}：《${nextDrama.series_title}》`
+      );
+    } else {
+      showToast('全剧已播完，暂无更多推荐');
     }
   };
 
@@ -965,6 +1086,7 @@ export default function PlayerModal({
             if (minimized) return;
             e.preventDefault();
             e.stopPropagation();
+            if (isFullscreen && !cleanScreen) revealControls();
             setVideoMenu({ x: e.clientX, y: e.clientY });
           }}
           className={`relative flex flex-1 flex-col overflow-hidden bg-zinc-950 ${
@@ -1146,9 +1268,36 @@ export default function PlayerModal({
             </div>
           )}
 
-          {toast && !tempSpeed && (
+          {toast && !tempSpeed && !autoNextDrama && (
             <div className="pointer-events-none absolute left-1/2 top-14 z-30 -translate-x-1/2 rounded-full border border-white/10 bg-zinc-900/90 px-4 py-1.5 text-xs text-white shadow-lg">
               {toast}
+            </div>
+          )}
+
+          {autoNextDrama && !minimized && (
+            <div className="absolute bottom-16 left-1/2 z-40 flex max-w-[92%] -translate-x-1/2 items-center gap-3 rounded-xl border border-white/15 bg-zinc-900/95 px-4 py-2.5 text-xs text-white shadow-2xl backdrop-blur-md">
+              <div className="min-w-0">
+                <p className="truncate font-medium text-white">{autoNextDrama.label}</p>
+                <p className="text-[11px] text-zinc-400 tabular-nums">{autoNextDrama.seconds} 秒后自动切换下一部剧</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const t = autoNextDrama.target;
+                  cancelAutoNextDrama();
+                  handleSwitchTargetDrama(t);
+                }}
+                className="shrink-0 rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90"
+              >
+                立即播放
+              </button>
+              <button
+                type="button"
+                onClick={cancelAutoNextDrama}
+                className="shrink-0 rounded-md border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-white/20"
+              >
+                取消
+              </button>
             </div>
           )}
 
@@ -1661,15 +1810,19 @@ export default function PlayerModal({
                     >
                       {muted ? <VolumeX className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Volume2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
                     </button>
-                    <input
-                      type="range"
-                      min="0"
-                      max="1"
-                      step="0.05"
-                      value={muted ? 0 : volume}
-                      onChange={(e) => {
+                    <div
+                      role="slider"
+                      aria-label="音量"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round((muted ? 0 : volume) * 100)}
+                      tabIndex={0}
+                      onPointerDown={(e) => {
+                        e.currentTarget.setPointerCapture?.(e.pointerId);
+                        volumeDraggingRef.current = true;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const val = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
                         const v = videoRef.current;
-                        const val = Number(e.target.value);
                         if (v) {
                           v.volume = val;
                           v.muted = val === 0;
@@ -1677,9 +1830,36 @@ export default function PlayerModal({
                         setVolume(val);
                         setMuted(val === 0);
                       }}
-                      className="hidden h-1 w-16 cursor-pointer appearance-none rounded-full bg-white/25 accent-primary sm:block"
+                      onPointerMove={(e) => {
+                        if (!volumeDraggingRef.current) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const val = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+                        const v = videoRef.current;
+                        if (v) {
+                          v.volume = val;
+                          v.muted = val === 0;
+                        }
+                        setVolume(val);
+                        setMuted(val === 0);
+                      }}
+                      onPointerUp={() => {
+                        volumeDraggingRef.current = false;
+                      }}
+                      onPointerCancel={() => {
+                        volumeDraggingRef.current = false;
+                      }}
+                      className="group relative hidden h-4 w-16 cursor-pointer touch-none items-center rounded-full outline-none sm:flex"
                       title={`音量 ${Math.round((muted ? 0 : volume) * 100)}%`}
-                    />
+                    >
+                      <div className="relative h-1 w-full overflow-visible rounded-full bg-white/20 transition-all group-hover:h-1.5">
+                        <div
+                          className="absolute inset-y-0 left-0 rounded-full bg-primary"
+                          style={{ width: `${Math.round((muted ? 0 : volume) * 100)}%` }}
+                        >
+                          <span className="absolute right-0 top-1/2 h-2.5 w-2.5 -translate-y-1/2 translate-x-1/2 rounded-full bg-white opacity-0 shadow transition-opacity group-hover:opacity-100" />
+                        </div>
+                      </div>
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -1693,6 +1873,101 @@ export default function PlayerModal({
               </div>
             </div>
           )}
+      {videoMenu && (
+        <ContextMenu
+          x={videoMenu.x}
+          y={videoMenu.y}
+          theme="dark"
+          onClose={() => setVideoMenu(null)}
+          items={[
+            {
+              label: isPlaying ? '暂停播放' : '继续播放',
+              icon: isPlaying ? Pause : Play,
+              shortcut: '空格',
+              disabled: !playUrl,
+              onClick: () => {
+                const v = videoRef.current;
+                if (!v) return;
+                if (v.paused) v.play().catch(() => {});
+                else v.pause();
+              },
+            },
+            {
+              label: '快退 10 秒',
+              icon: RotateCcw,
+              shortcut: '←',
+              disabled: !playUrl,
+              onClick: () => {
+                if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 10);
+              },
+            },
+            {
+              label: '快进 10 秒',
+              icon: RotateCw,
+              shortcut: '→',
+              disabled: !playUrl,
+              onClick: () => {
+                if (videoRef.current) videoRef.current.currentTime += 10;
+              },
+            },
+            { type: 'divider' },
+            {
+              label: '单集循环',
+              icon: Repeat,
+              checked: loopSingle,
+              onClick: () => setLoopSingle((v) => !v),
+            },
+            {
+              label: '自动连播',
+              icon: SkipForward,
+              checked: autoNext,
+              onClick: () => setAutoNext((v) => !v),
+            },
+            {
+              label: '开启弹幕',
+              icon: MessageSquare,
+              checked: prefs.danmakuEnabled,
+              onClick: () => updatePref({ danmakuEnabled: !prefs.danmakuEnabled }),
+            },
+            {
+              label: fitMode === 'cover' ? '切换为适应窗口' : '切换为画面铺满',
+              icon: Monitor,
+              onClick: toggleFitMode,
+            },
+            { type: 'divider' },
+            {
+              label: '画中画',
+              icon: PictureInPicture2,
+              disabled: !playUrl,
+              onClick: togglePiP,
+            },
+            {
+              label: pinned ? '取消窗口置顶' : '窗口置顶',
+              icon: pinned ? PinOff : Pin,
+              onClick: togglePin,
+            },
+            {
+              label: isFullscreen ? '退出全屏' : '全屏播放',
+              icon: isFullscreen ? Minimize2 : Maximize2,
+              shortcut: 'F',
+              onClick: toggleFullscreen,
+            },
+            { type: 'divider' },
+            {
+              label: '下载本集',
+              icon: Download,
+              disabled: !currentEp,
+              onClick: handleDownloadCurrent,
+            },
+            {
+              label: '切换设备指纹并重试',
+              icon: Fingerprint,
+              disabled: !currentEp || !detail || rotatingFp,
+              onClick: handleRotateAndRetry,
+            },
+          ]}
+        />
+      )}
         </div>
 
         {/* 右侧栏：统一深色影院主题（选集 / 简介 / 评论 / 弹幕） */}
@@ -2082,102 +2357,6 @@ export default function PlayerModal({
         </aside>
         )}
       </div>
-
-      {videoMenu && (
-        <ContextMenu
-          x={videoMenu.x}
-          y={videoMenu.y}
-          theme="dark"
-          onClose={() => setVideoMenu(null)}
-          items={[
-            {
-              label: isPlaying ? '暂停播放' : '继续播放',
-              icon: isPlaying ? Pause : Play,
-              shortcut: '空格',
-              disabled: !playUrl,
-              onClick: () => {
-                const v = videoRef.current;
-                if (!v) return;
-                if (v.paused) v.play().catch(() => {});
-                else v.pause();
-              },
-            },
-            {
-              label: '快退 10 秒',
-              icon: RotateCcw,
-              shortcut: '←',
-              disabled: !playUrl,
-              onClick: () => {
-                if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 10);
-              },
-            },
-            {
-              label: '快进 10 秒',
-              icon: RotateCw,
-              shortcut: '→',
-              disabled: !playUrl,
-              onClick: () => {
-                if (videoRef.current) videoRef.current.currentTime += 10;
-              },
-            },
-            { type: 'divider' },
-            {
-              label: '单集循环',
-              icon: Repeat,
-              checked: loopSingle,
-              onClick: () => setLoopSingle((v) => !v),
-            },
-            {
-              label: '自动连播',
-              icon: SkipForward,
-              checked: autoNext,
-              onClick: () => setAutoNext((v) => !v),
-            },
-            {
-              label: '开启弹幕',
-              icon: MessageSquare,
-              checked: prefs.danmakuEnabled,
-              onClick: () => updatePref({ danmakuEnabled: !prefs.danmakuEnabled }),
-            },
-            {
-              label: fitMode === 'cover' ? '切换为适应窗口' : '切换为画面铺满',
-              icon: Monitor,
-              onClick: toggleFitMode,
-            },
-            { type: 'divider' },
-            {
-              label: '画中画',
-              icon: PictureInPicture2,
-              disabled: !playUrl,
-              onClick: togglePiP,
-            },
-            {
-              label: pinned ? '取消窗口置顶' : '窗口置顶',
-              icon: pinned ? PinOff : Pin,
-              onClick: togglePin,
-            },
-            {
-              label: '全屏播放',
-              icon: Maximize2,
-              shortcut: 'F',
-              onClick: toggleFullscreen,
-            },
-            { type: 'divider' },
-            {
-              label: '下载本集',
-              icon: Download,
-              disabled: !currentEp,
-              onClick: handleDownloadCurrent,
-            },
-            {
-              label: '切换设备指纹并重试',
-              icon: Fingerprint,
-              disabled: !currentEp || !detail || rotatingFp,
-              onClick: handleRotateAndRetry,
-            },
-          ]}
-        />
-      )}
     </div>
   );
 }

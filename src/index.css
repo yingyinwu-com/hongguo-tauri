@@ -86,6 +86,36 @@
     font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   }
+
+  /* 消除 WebView2 / Chromium 默认刺眼的白色焦点外框，改用柔和的主题色微光 */
+  button:focus,
+  a:focus,
+  video:focus,
+  [role='slider']:focus,
+  [tabindex]:focus {
+    outline: none;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  [role='slider']:focus-visible {
+    outline: 1.5px solid hsl(var(--primary) / 0.55);
+    outline-offset: 2px;
+  }
+}
+
+/* 诊断测速扫描条动画 */
+@keyframes diag-scan {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.diag-scan-bar {
+  animation: diag-scan 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 /* 顶部柔和氛围光 */

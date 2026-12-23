@@ -120,6 +120,10 @@ pub(crate) fn media_download_client() -> &'static Client {
         DIRECT.get_or_init(|| {
             Client::builder()
                 .no_proxy()
+                .tcp_nodelay(true)
+                .connect_timeout(Duration::from_secs(6))
+                .pool_max_idle_per_host(8)
+                .pool_idle_timeout(Duration::from_secs(90))
                 .timeout(Duration::from_secs(600))
                 .build()
                 .expect("failed to build direct media download client")
@@ -127,6 +131,10 @@ pub(crate) fn media_download_client() -> &'static Client {
     } else {
         SYSTEM.get_or_init(|| {
             Client::builder()
+                .tcp_nodelay(true)
+                .connect_timeout(Duration::from_secs(6))
+                .pool_max_idle_per_host(8)
+                .pool_idle_timeout(Duration::from_secs(90))
                 .timeout(Duration::from_secs(600))
                 .build()
                 .expect("failed to build media download client")
@@ -1522,9 +1530,9 @@ async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Res
 
         let (mut hevc_cursor, align_start) = plan.hevc_cursor(start, end + 1);
         let mut pos = align_start.min(start);
-        let mut buf = vec![0u8; 32 * 1024];
+        let mut buf = vec![0u8; 128 * 1024];
 
-        // 1. 先吐出 512 KiB 探测缓存前缀，实现零等待秒开首帧
+        // 1. 先吐出 256 KiB 探测缓存前缀，实现零等待秒开首帧
         while pos <= end {
             let max_take = (end - pos + 1).min(buf.len() as u64);
             let Some(prefix) = plan.lookup_cached_prefix(pos, max_take) else {

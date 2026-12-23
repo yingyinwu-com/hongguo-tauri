@@ -40,6 +40,9 @@ import {
   saveWatchProgress,
 } from '../lib/storage';
 
+const SPEEDS = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
+const MAX_SAFE_SPEED = 3;
+
 const FEED_CHANNELS = [
   { id: 'random-discover', label: '随机刷剧' },
   { id: 'real-drama', label: '真人剧库' },
@@ -67,6 +70,7 @@ function formatTime(sec) {
 export default function ImmersivePage({
   initialFeed = null,
   favoriteIds,
+  suspended = false,
   onToggleFavorite,
   onOpenFullPlayer,
 }) {
@@ -91,6 +95,10 @@ export default function ImmersivePage({
   const [playError, setPlayError] = useState('');
   const [isPlaying, setIsPlaying] = useState(true);
   const [muted, setMuted] = useState(false);
+  const [speed, setSpeed] = useState(() => {
+    const saved = Number(getPrefs().playbackSpeed);
+    return SPEEDS.includes(saved) ? saved : 1;
+  });
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
@@ -124,6 +132,29 @@ export default function ImmersivePage({
   const urlCacheRef = useRef(new Map());
   const loadSeqRef = useRef(0);
   const delayedPrefetchDoneRef = useRef('');
+  const suspendedRef = useRef(suspended);
+  suspendedRef.current = suspended;
+
+  // 打开影院播放器时立即暂停沉浸刷剧背景视频，彻底杜绝双重播放
+  useEffect(() => {
+    if (suspended) {
+      const v = videoRef.current;
+      if (v && !v.paused) v.pause();
+      setIsPlaying(false);
+    } else {
+      // 从影院返回时同步可能被修改的全局倍速
+      const saved = Number(getPrefs().playbackSpeed);
+      if (SPEEDS.includes(saved)) setSpeed(saved);
+    }
+  }, [suspended]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    const safe = Math.min(MAX_SAFE_SPEED, Math.max(0.75, Number(speed) || 1));
+    if (v.defaultPlaybackRate !== safe) v.defaultPlaybackRate = safe;
+    if (v.playbackRate !== safe) v.playbackRate = safe;
+  }, [speed, playUrl]);
 
   const currentDrama = dramas[currentIndex] || null;
   const isFavorited = currentDrama ? favoriteIds.has(currentDrama.series_id) : false;
@@ -132,6 +163,30 @@ export default function ImmersivePage({
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 2000);
   }, []);
+
+  const changeSpeed = useCallback((nextSpeed) => {
+    const safe = SPEEDS.includes(Number(nextSpeed))
+      ? Number(nextSpeed)
+      : Math.min(MAX_SAFE_SPEED, Math.max(0.75, Number(nextSpeed) || 1));
+    setSpeed(safe);
+    savePrefs({ playbackSpeed: safe });
+    return safe;
+  }, []);
+
+  const cycleSpeed = useCallback(() => {
+    const idx = SPEEDS.indexOf(speed);
+    const next = SPEEDS[(idx + 1) % SPEEDS.length] ?? 1;
+    changeSpeed(next);
+    showToast(`播放速度：${next}x`);
+  }, [speed, changeSpeed, showToast]);
+
+  const openInFullPlayer = useCallback((dramaObj) => {
+    if (videoRef.current) {
+      videoRef.current.pause();
+    }
+    setIsPlaying(false);
+    onOpenFullPlayer?.(dramaObj);
+  }, [onOpenFullPlayer]);
 
   // 响应外部「从此剧开始沉浸刷剧」传入
   useEffect(() => {
@@ -256,7 +311,11 @@ export default function ImmersivePage({
         return;
       }
       setPlayUrl(res.url);
-      setIsPlaying(true);
+      if (!suspendedRef.current) {
+        setIsPlaying(true);
+      } else {
+        setIsPlaying(false);
+      }
     } catch (err) {
       if (loadSeqRef.current !== seq) return;
       setPlayError(String(err?.message || err));
@@ -406,8 +465,14 @@ export default function ImmersivePage({
         return;
       }
     }
-    goNext();
-  }, [afterEpMode, detail, currentEp, loadEpisodePlay, goNext, showToast]);
+    const nextDrama = dramas[currentIndex + 1];
+    if (nextDrama) {
+      showToast(`已播完，即将播放《${nextDrama.series_title}》`);
+      goNext();
+    } else {
+      showToast('已播完最后一部啦');
+    }
+  }, [afterEpMode, detail, currentEp, loadEpisodePlay, dramas, currentIndex, goNext, showToast]);
 
   const handleTimeUpdate = () => {
     const v = videoRef.current;
@@ -417,8 +482,8 @@ export default function ImmersivePage({
     setCurrentTime(t);
     setDuration(dur);
 
-    // 播放进度 >= 75% 且本剧尚未预取时，后台静默预取下一部剧第 1 集播放地址
-    if (dur > 0 && t / dur >= 0.75 && currentDrama?.series_id && delayedPrefetchDoneRef.current !== currentDrama.series_id) {
+    // 播放进度 >= 35% 且本剧尚未预取时，后台静默预取下一部剧第 1 集播放地址
+    if (dur > 0 && t / dur >= 0.35 && currentDrama?.series_id && delayedPrefetchDoneRef.current !== currentDrama.series_id) {
       delayedPrefetchDoneRef.current = currentDrama.series_id;
       const nextDrama = dramas[currentIndex + 1];
       if (nextDrama) prefetchNextMedia(nextDrama);
@@ -539,8 +604,9 @@ export default function ImmersivePage({
     setDragOffsetY(0);
   };
 
-  // 键盘快捷键
+  // 键盘快捷键（打开影院播放器时让出按键控制权）
   useEffect(() => {
+    if (suspended) return undefined;
     const onKeyDown = (e) => {
       const tag = String(e.target?.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || e.target?.isContentEditable) return;
@@ -557,6 +623,16 @@ export default function ImmersivePage({
         setMuted((v) => !v);
       } else if (e.key.toLowerCase() === 'd') {
         toggleDanmaku();
+      } else if (e.key.toLowerCase() === 'x') {
+        const idx = SPEEDS.indexOf(speed);
+        const next = SPEEDS[Math.min(SPEEDS.length - 1, idx + 1)] ?? MAX_SAFE_SPEED;
+        changeSpeed(next);
+        showToast(`播放速度：${next}x`);
+      } else if (e.key.toLowerCase() === 'z') {
+        const idx = SPEEDS.indexOf(speed);
+        const next = SPEEDS[Math.max(0, idx - 1)] ?? 0.75;
+        changeSpeed(next);
+        showToast(`播放速度：${next}x`);
       } else if (e.key.toLowerCase() === 'e') {
         setDrawer((cur) => (cur === 'episodes' ? null : 'episodes'));
       } else if (e.key.toLowerCase() === 'c') {
@@ -587,7 +663,7 @@ export default function ImmersivePage({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goNext, goPrev, togglePlay, toggleDanmaku, cleanScreen, detail, currentEp, loadEpisodePlay, showToast]);
+  }, [suspended, goNext, goPrev, togglePlay, toggleDanmaku, cleanScreen, detail, currentEp, loadEpisodePlay, showToast, speed, changeSpeed]);
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
@@ -663,6 +739,14 @@ export default function ImmersivePage({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
+              onClick={cycleSpeed}
+              className="inline-flex h-7 min-w-[44px] items-center justify-center rounded-full border border-white/12 bg-black/65 px-2.5 text-[11px] font-semibold tabular-nums text-white/95 transition-colors hover:bg-black/75 md:h-8 md:bg-black/70"
+              title="点击切换倍速（Z 减速 / X 加速，与影院播放器同步）"
+            >
+              {speed}x
+            </button>
+            <button
+              type="button"
               onClick={toggleFit}
               className="inline-flex h-7 items-center gap-1.5 rounded-full border border-white/12 bg-black/65 px-2.5 text-[11px] font-medium text-white/90 transition-colors hover:bg-black/75 md:h-8 md:bg-black/70 md:px-3"
               title="切换画面适应/铺满"
@@ -733,18 +817,26 @@ export default function ImmersivePage({
                 <video
                   ref={videoRef}
                   src={playUrl}
-                  autoPlay
+                  autoPlay={!suspended}
                   playsInline
                   muted={muted}
                   onClick={() => {
                     if (Date.now() - lastSwipeAtRef.current < 280) return;
                     togglePlay();
                   }}
-                  onPlay={() => setIsPlaying(true)}
+                  onPlay={() => {
+                    if (suspendedRef.current) {
+                      videoRef.current?.pause();
+                      setIsPlaying(false);
+                      return;
+                    }
+                    setIsPlaying(true);
+                  }}
                   onPause={() => setIsPlaying(false)}
                   onLoadedMetadata={(e) => {
-                    const savedSpeed = Number(getPrefs().playbackSpeed) || 1;
-                    e.currentTarget.playbackRate = Math.min(3, Math.max(0.75, savedSpeed));
+                    const safe = Math.min(MAX_SAFE_SPEED, Math.max(0.75, Number(speed) || 1));
+                    e.currentTarget.defaultPlaybackRate = safe;
+                    e.currentTarget.playbackRate = safe;
                   }}
                   onTimeUpdate={handleTimeUpdate}
                   onEnded={handleEnded}
@@ -795,7 +887,7 @@ export default function ImmersivePage({
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
-                      onClick={() => onOpenFullPlayer?.({ ...currentDrama, source: currentDrama.source || 'hongguo' })}
+                      onClick={() => openInFullPlayer({ ...currentDrama, source: currentDrama.source || 'hongguo' })}
                       className="rounded-lg bg-white px-3.5 py-1.5 text-xs font-semibold text-zinc-950"
                     >
                       完整播放器打开
@@ -1001,7 +1093,7 @@ export default function ImmersivePage({
 
               <button
                 type="button"
-                onClick={() => onOpenFullPlayer?.({ ...currentDrama, source: currentDrama.source || 'hongguo' })}
+                onClick={() => openInFullPlayer({ ...currentDrama, source: currentDrama.source || 'hongguo' })}
                 title="在完整影院播放器中打开（支持倍速/转码/置顶/画中画）"
                 className="flex flex-col items-center gap-0.5 md:gap-1"
               >
@@ -1130,6 +1222,7 @@ export default function ImmersivePage({
             <div className="flex justify-between"><span>播放 / 暂停</span><kbd className="rounded bg-white/15 px-1.5">Space</kbd></div>
             <div className="flex justify-between"><span>快退 / 快进 5 秒</span><kbd className="rounded bg-white/15 px-1.5">← / →</kbd></div>
             <div className="flex justify-between"><span>静音开关</span><kbd className="rounded bg-white/15 px-1.5">M</kbd></div>
+            <div className="flex justify-between"><span>倍速调节</span><kbd className="rounded bg-white/15 px-1.5">Z / X</kbd></div>
             <div className="flex justify-between"><span>弹幕开关</span><kbd className="rounded bg-white/15 px-1.5">D</kbd></div>
             <div className="flex justify-between"><span>选集 / 评论</span><kbd className="rounded bg-white/15 px-1.5">E / C</kbd></div>
           </div>
