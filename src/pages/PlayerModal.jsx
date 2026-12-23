@@ -1099,8 +1099,13 @@ export default function PlayerModal({
     const hasPrev = idx > 0;
     const hasNext = idx >= 0 && detail.episodes ? idx < detail.episodes.length - 1 : false;
     const v = videoRef.current;
-    if (v && !v.paused) v.pause();
     const startSec = Number.isFinite(seekSec) ? seekSec : (v?.currentTime || 0);
+    if (v) {
+      // 暂停并短暂卸载 src，彻底释放 OMX 硬件解码器，防止与 ExoPlayer 抢占触发 RESOURCES_RECLAIMED
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
+    }
     lastNativeVidRef.current = ep.vid;
     return openNativePlayer({
       url: targetUrl,
@@ -1152,22 +1157,31 @@ export default function PlayerModal({
         handleEnded();
       } else {
         autoLaunchNativeRef.current = false;
+        // 恢复 WebView 视频地址（不自动抢播，避免再次冲突）
+        if (videoRef.current && playUrl && !videoRef.current.getAttribute('src')) {
+          videoRef.current.setAttribute('src', playUrl);
+          if (pos > 0) pendingSeekRef.current = pos;
+        }
         if (evt.action === 'error' && evt.error) {
-          setVideoError(`原生硬解播放失败：${evt.error}`);
+          // 如果底层视频已经在正常出画面，不弹错误遮罩
+          const vw = videoRef.current?.videoWidth || 0;
+          if (vw > 0 && videoRef.current && !videoRef.current.paused) {
+            showToast('原生硬解未成功，已继续使用内置播放');
+          } else {
+            setVideoError(`原生硬解播放失败：${evt.error}`);
+          }
         }
       }
     });
-  }, [detail, currentEp, drama, changeSpeed, loadEpisode, handleEnded]);
+  }, [detail, currentEp, drama, playUrl, changeSpeed, loadEpisode, handleEnded, showToast]);
 
-  // 切集后如处于原生硬解连播模式，自动无缝拉起 ExoPlayer；HEVC 片源在安卓端直接走原生硬解
+  // 仅当用户已在原生硬解连播模式中（上一集/下一集/播完）才自动续拉 ExoPlayer；
+  // 首次打开优先使用内置播放器（支持弹幕/选集/增强），仅在内置解码失败(code 3/4)时自动切换 ExoPlayer。
   useEffect(() => {
     if (!isNativePlayerAvailable() || !playUrl || !currentEp || !detail || loadingPlay) return;
-    if (lastNativeVidRef.current === currentEp.vid && !autoLaunchNativeRef.current) return;
-    const isHevc = String(playMeta?.codec || '').toLowerCase() === 'hevc';
-    if (autoLaunchNativeRef.current || isHevc) {
-      autoLaunchNativeRef.current = false;
-      launchNativeForCurrent(playUrl, playMeta, currentEp, pendingSeekRef.current || 0);
-    }
+    if (!autoLaunchNativeRef.current) return;
+    autoLaunchNativeRef.current = false;
+    launchNativeForCurrent(playUrl, playMeta, currentEp, pendingSeekRef.current || 0);
   }, [playUrl, playMeta, currentEp, detail, loadingPlay, launchNativeForCurrent]);
 
   const addBlockedWord = (e) => {
@@ -1463,7 +1477,10 @@ export default function PlayerModal({
                   setBufferedEnd(v.buffered.end(v.buffered.length - 1));
                 }
               }}
-              onPlay={() => setIsPlaying(true)}
+              onPlay={() => {
+                setIsPlaying(true);
+                setVideoError('');
+              }}
               onPause={() => setIsPlaying(false)}
               onLoadedMetadata={(e) => {
                 setVideoError('');
