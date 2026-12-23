@@ -26,14 +26,19 @@ MEDIA3_VERSION = "1.5.1"
 NATIVE_PLAYER_ACTIVITY_TEMPLATE = """package __PACKAGE__
 
 import android.app.Activity
+import android.app.UiModeManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -71,9 +76,19 @@ class NativePlayerActivity : AppCompatActivity() {
     private var currentSpeed: Float = 1.0f
     private var fitMode: String = "contain"
     private var isLandscape: Boolean = false
+    private var isTvDevice: Boolean = false
+    private var hasPrev: Boolean = false
+    private var hasNext: Boolean = false
     private var currentUrl: String = ""
     private var resultSent: Boolean = false
     private val speeds = floatArrayOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f)
+
+    private fun detectAndroidTv(): Boolean {
+        val uiMode = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        val isTvMode = uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+        val hasLeanback = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        return isTvMode || hasLeanback
+    }
 
     @OptIn(UnstableApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,8 +103,14 @@ class NativePlayerActivity : AppCompatActivity() {
         val startPosMs = intent.getLongExtra(EXTRA_START_POS_MS, 0L)
         currentSpeed = intent.getFloatExtra(EXTRA_SPEED, 1.0f).coerceIn(0.75f, 3.0f)
         fitMode = intent.getStringExtra(EXTRA_FIT_MODE) ?: "contain"
-        val hasPrev = intent.getBooleanExtra(EXTRA_HAS_PREV, false)
-        val hasNext = intent.getBooleanExtra(EXTRA_HAS_NEXT, false)
+        hasPrev = intent.getBooleanExtra(EXTRA_HAS_PREV, false)
+        hasNext = intent.getBooleanExtra(EXTRA_HAS_NEXT, false)
+        isTvDevice = intent.getBooleanExtra(EXTRA_IS_TV, false) || detectAndroidTv()
+
+        if (isTvDevice) {
+            isLandscape = true
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
 
         if (currentUrl.isBlank()) {
             finishWithAction("error", "无效的播放地址")
@@ -177,7 +198,11 @@ class NativePlayerActivity : AppCompatActivity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         val badgeView = TextView(this).apply {
-            text = "原生硬解 · ExoPlayer"
+            text = if (isTvDevice) {
+                "原生硬解 · 确定暂停 · ←→快进退 · ↑↓上下集 · 菜单调速"
+            } else {
+                "原生硬解 · ExoPlayer"
+            }
             setTextColor(Color.argb(200, 110, 231, 183))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
         }
@@ -209,18 +234,20 @@ class NativePlayerActivity : AppCompatActivity() {
         }
         bar.addView(fitBtn, spacedParams())
 
-        val rotateBtn = makePillButton("横屏").apply {
-            setOnClickListener {
-                isLandscape = !isLandscape
-                requestedOrientation = if (isLandscape) {
-                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                } else {
-                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        if (!isTvDevice) {
+            val rotateBtn = makePillButton("横屏").apply {
+                setOnClickListener {
+                    isLandscape = !isLandscape
+                    requestedOrientation = if (isLandscape) {
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    } else {
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    }
+                    text = if (isLandscape) "竖屏" else "横屏"
                 }
-                text = if (isLandscape) "竖屏" else "横屏"
             }
+            bar.addView(rotateBtn, spacedParams())
         }
-        bar.addView(rotateBtn, spacedParams())
 
         return bar
     }
@@ -353,6 +380,88 @@ class NativePlayerActivity : AppCompatActivity() {
         finish()
     }
 
+    @OptIn(UnstableApi::class)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    val exo = player ?: return super.dispatchKeyEvent(event)
+                    if (exo.isPlaying) {
+                        exo.pause()
+                        Toast.makeText(this, "已暂停", Toast.LENGTH_SHORT).show()
+                    } else {
+                        exo.play()
+                        Toast.makeText(this, "继续播放", Toast.LENGTH_SHORT).show()
+                    }
+                    playerView.showController()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    val exo = player ?: return super.dispatchKeyEvent(event)
+                    val target = (exo.currentPosition - 10_000L).coerceAtLeast(0L)
+                    exo.seekTo(target)
+                    playerView.showController()
+                    Toast.makeText(this, "快退 10 秒", Toast.LENGTH_SHORT).show()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    val exo = player ?: return super.dispatchKeyEvent(event)
+                    val dur = exo.duration
+                    val rawTarget = exo.currentPosition + 10_000L
+                    val target = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
+                    exo.seekTo(target)
+                    playerView.showController()
+                    Toast.makeText(this, "快进 10 秒", Toast.LENGTH_SHORT).show()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_CHANNEL_UP,
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                    if (hasPrev) {
+                        finishWithAction("prev")
+                    } else {
+                        Toast.makeText(this, "已经是第 1 集", Toast.LENGTH_SHORT).show()
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_CHANNEL_DOWN,
+                KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                    if (hasNext) {
+                        finishWithAction("next")
+                    } else {
+                        Toast.makeText(this, "已经是最后一集", Toast.LENGTH_SHORT).show()
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_MENU,
+                KeyEvent.KEYCODE_INFO,
+                KeyEvent.KEYCODE_PROG_YELLOW -> {
+                    cycleSpeed()
+                    playerView.showController()
+                    return true
+                }
+                KeyEvent.KEYCODE_0,
+                KeyEvent.KEYCODE_PROG_BLUE -> {
+                    toggleFitMode()
+                    playerView.showController()
+                    Toast.makeText(this, if (fitMode == "cover") "画面：铺满" else "画面：适应", Toast.LENGTH_SHORT).show()
+                    return true
+                }
+                KeyEvent.KEYCODE_BACK,
+                KeyEvent.KEYCODE_ESCAPE -> {
+                    finishWithAction("close")
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         finishWithAction("close")
@@ -386,6 +495,7 @@ class NativePlayerActivity : AppCompatActivity() {
         const val EXTRA_FIT_MODE = "fit_mode"
         const val EXTRA_HAS_PREV = "has_prev"
         const val EXTRA_HAS_NEXT = "has_next"
+        const val EXTRA_IS_TV = "is_tv"
 
         const val EXTRA_ACTION = "result_action"
         const val EXTRA_POSITION_MS = "result_position_ms"
@@ -441,10 +551,18 @@ class MainActivity : TauriActivity() {
                 putExtra(NativePlayerActivity.EXTRA_FIT_MODE, fitMode)
                 putExtra(NativePlayerActivity.EXTRA_HAS_PREV, hasPrev)
                 putExtra(NativePlayerActivity.EXTRA_HAS_NEXT, hasNext)
+                putExtra(NativePlayerActivity.EXTRA_IS_TV, isAndroidTv())
             }
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQ_NATIVE_PLAYER)
         }
+    }
+
+    fun isAndroidTv(): Boolean {
+        val uiMode = getSystemService(android.content.Context.UI_MODE_SERVICE) as? android.app.UiModeManager
+        val isTvMode = uiMode?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+        val hasLeanback = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+        return isTvMode || hasLeanback
     }
 
     @Deprecated("Deprecated in Java")
@@ -479,6 +597,9 @@ class MainActivity : TauriActivity() {
     private class NativePlayerBridge(private val activity: MainActivity) {
         @JavascriptInterface
         fun isAvailable(): Boolean = true
+
+        @JavascriptInterface
+        fun isAndroidTv(): Boolean = activity.isAndroidTv()
 
         @JavascriptInterface
         fun play(
@@ -541,6 +662,14 @@ def patch_manifest() -> None:
         raise FileNotFoundError(f"未找到 {MANIFEST_PATH}")
     xml = MANIFEST_PATH.read_text(encoding="utf-8")
 
+    if "android.software.leanback" not in xml:
+        uses_features = (
+            '\n    <uses-feature android:name="android.software.leanback" android:required="false" />\n'
+            '    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />\n'
+        )
+        xml = re.sub(r"(<application\b)", uses_features + r"    \1", xml, count=1)
+        print("已注入 leanback / touchscreen 非强制特性声明")
+
     if "android:usesCleartextTraffic" not in xml:
         xml = re.sub(
             r"<application\b",
@@ -558,6 +687,31 @@ def patch_manifest() -> None:
             count=1,
         )
         print("已注入 android:networkSecurityConfig")
+
+    if "android:banner=" not in xml:
+        xml = re.sub(
+            r"<application\b",
+            '<application android:banner="@mipmap/ic_launcher"',
+            xml,
+            count=1,
+        )
+        print("已注入 android:banner=@mipmap/ic_launcher")
+
+    if "android.intent.category.LEANBACK_LAUNCHER" not in xml:
+        def _add_leanback_category(match: re.Match[str]) -> str:
+            block = match.group(0)
+            if "android.intent.action.MAIN" in block and "LEANBACK_LAUNCHER" not in block:
+                return block.replace(
+                    "</intent-filter>",
+                    '                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />\n            </intent-filter>',
+                    1,
+                )
+            return block
+
+        xml_new = re.sub(r"<intent-filter\b.*?</intent-filter>", _add_leanback_category, xml, flags=re.DOTALL)
+        if xml_new != xml:
+            xml = xml_new
+            print("已为 MainActivity 注入 LEANBACK_LAUNCHER 分类")
 
     if "NativePlayerActivity" not in xml:
         activity_xml = (

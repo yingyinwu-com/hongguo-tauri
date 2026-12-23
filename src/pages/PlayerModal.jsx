@@ -123,6 +123,8 @@ export default function PlayerModal({
   const [cleanScreen, setCleanScreen] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
+  const effectiveFullscreen = isFullscreen || pseudoFullscreen;
   const [controlsVisible, setControlsVisible] = useState(true);
   const [curTime, setCurTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -194,13 +196,13 @@ export default function PlayerModal({
 
   const scheduleHideControls = useCallback(() => {
     clearHideControlsTimer();
-    if (!isFullscreen || cleanScreen || minimized || hoveringControlsRef.current) return;
+    if (!effectiveFullscreen || cleanScreen || minimized || hoveringControlsRef.current) return;
     hideControlsTimerRef.current = setTimeout(() => {
       if (!hoveringControlsRef.current) {
         setControlsVisible(false);
       }
     }, 2800);
-  }, [clearHideControlsTimer, isFullscreen, cleanScreen, minimized]);
+  }, [clearHideControlsTimer, effectiveFullscreen, cleanScreen, minimized]);
 
   const revealControls = useCallback(() => {
     setControlsVisible(true);
@@ -208,45 +210,68 @@ export default function PlayerModal({
   }, [scheduleHideControls]);
 
   const toggleFullscreen = useCallback(() => {
-    const stage = stageRef.current;
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-    } else if (stage?.requestFullscreen) {
-      // 全屏作用于整个舞台容器，保留弹幕层与可自动隐藏的上下工具栏
-      stage.requestFullscreen().catch(() => {
-        videoRef.current?.requestFullscreen?.().catch(() => {});
-      });
-    } else {
-      videoRef.current?.requestFullscreen?.().catch(() => {});
+    if (pseudoFullscreen) {
+      setPseudoFullscreen(false);
+      return;
     }
-  }, []);
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl) {
+      const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+      exitFn?.call(document)?.catch?.(() => {});
+      return;
+    }
+    // 移动端 WebView（Android / iOS WKWebView）普遍缺失 div.requestFullscreen 或未实现全屏回调，
+    // 直接使用沉浸伪全屏铺满视口并保留弹幕与可自动隐藏工具栏。
+    if (IS_MOBILE) {
+      setPseudoFullscreen(true);
+      setControlsVisible(true);
+      return;
+    }
+    const stage = stageRef.current;
+    const reqFn = stage?.requestFullscreen || stage?.webkitRequestFullscreen;
+    if (reqFn) {
+      const res = reqFn.call(stage);
+      if (res && typeof res.catch === 'function') {
+        res.catch(() => {
+          setPseudoFullscreen(true);
+          setControlsVisible(true);
+        });
+      }
+    } else {
+      setPseudoFullscreen(true);
+      setControlsVisible(true);
+    }
+  }, [pseudoFullscreen]);
 
   useEffect(() => {
     const onFsChange = () => {
-      const fs = Boolean(document.fullscreenElement);
+      const fs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
       setIsFullscreen(fs);
       setControlsVisible(true);
       if (fs) {
+        setPseudoFullscreen(false);
         scheduleHideControls();
       } else {
         clearHideControlsTimer();
       }
     };
     document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
       clearHideControlsTimer();
     };
   }, [scheduleHideControls, clearHideControlsTimer]);
 
   useEffect(() => {
-    if (!isFullscreen) {
+    if (!effectiveFullscreen) {
       setControlsVisible(true);
       clearHideControlsTimer();
     } else if (!cleanScreen && !minimized) {
       scheduleHideControls();
     }
-  }, [isFullscreen, cleanScreen, minimized, scheduleHideControls, clearHideControlsTimer]);
+  }, [effectiveFullscreen, cleanScreen, minimized, scheduleHideControls, clearHideControlsTimer]);
 
   const currentEpIndex = useMemo(() => {
     if (!detail?.episodes?.length || !currentEp) return -1;
@@ -675,8 +700,13 @@ export default function PlayerModal({
           setCleanScreen(false);
           return;
         }
-        if (document.fullscreenElement) {
-          document.exitFullscreen().catch(() => {});
+        if (pseudoFullscreen) {
+          setPseudoFullscreen(false);
+          return;
+        }
+        if (document.fullscreenElement || document.webkitFullscreenElement) {
+          const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+          exitFn?.call(document)?.catch?.(() => {});
           return;
         }
         onClose();
@@ -717,7 +747,7 @@ export default function PlayerModal({
         e.stopPropagation();
         if (e.repeat) return;
         togglePlayPause();
-        if (isFullscreen) revealControls();
+        if (effectiveFullscreen) revealControls();
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         if (v.currentTime <= 3 && detail?.episodes?.length && currentEp) {
@@ -804,7 +834,7 @@ export default function PlayerModal({
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('keyup', onKeyUp, true);
     };
-  }, [onClose, showToast, cleanScreen, detail, currentEp, loadEpisode, speed, changeSpeed, minimized, toggleFullscreen, handlePlayPrevEp, handlePlayNextEp, togglePlayPause, isFullscreen, revealControls]);
+  }, [onClose, showToast, cleanScreen, detail, currentEp, loadEpisode, speed, changeSpeed, minimized, toggleFullscreen, handlePlayPrevEp, handlePlayNextEp, togglePlayPause, effectiveFullscreen, pseudoFullscreen, revealControls]);
 
   const toggleFitMode = () => {
     const next = fitMode === 'contain' ? 'cover' : 'contain';
@@ -1218,20 +1248,22 @@ export default function PlayerModal({
         <div
           ref={stageRef}
           onMouseMove={() => {
-            if (isFullscreen && !cleanScreen && !minimized) revealControls();
+            if (effectiveFullscreen && !cleanScreen && !minimized) revealControls();
           }}
           onPointerDown={() => {
-            if (isFullscreen && !cleanScreen && !minimized) revealControls();
+            if (effectiveFullscreen && !cleanScreen && !minimized) revealControls();
           }}
           onContextMenu={(e) => {
             if (minimized) return;
             e.preventDefault();
             e.stopPropagation();
-            if (isFullscreen && !cleanScreen) revealControls();
+            if (effectiveFullscreen && !cleanScreen) revealControls();
             setVideoMenu({ x: e.clientX, y: e.clientY });
           }}
-          className={`relative flex flex-1 flex-col overflow-hidden bg-zinc-950 ${
-            isFullscreen && !cleanScreen && !controlsVisible ? 'cursor-none' : ''
+          className={`flex flex-col overflow-hidden bg-zinc-950 ${
+            pseudoFullscreen ? 'fixed inset-0 z-[90] h-[100dvh] w-screen bg-black' : 'relative flex-1'
+          } ${
+            effectiveFullscreen && !cleanScreen && !controlsVisible ? 'cursor-none' : ''
           }`}
         >
           {/* 柔和封面环境光底图：消除竖屏短剧左右纯黑死边 */}
@@ -1258,9 +1290,9 @@ export default function PlayerModal({
               scheduleHideControls();
             }}
             className={`z-40 flex h-12 shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-white/10 bg-black/75 px-3 text-white transition-opacity duration-300 sm:gap-3 sm:px-4 ${
-              isFullscreen ? 'absolute inset-x-0 top-0 backdrop-blur-md' : 'relative'
+              effectiveFullscreen ? 'absolute inset-x-0 top-0 backdrop-blur-md' : 'relative'
             } ${
-              isFullscreen && !controlsVisible ? 'pointer-events-none opacity-0' : 'pointer-events-auto opacity-100'
+              effectiveFullscreen && !controlsVisible ? 'pointer-events-none opacity-0' : 'pointer-events-auto opacity-100'
             }`}
           >
             <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -1450,7 +1482,7 @@ export default function PlayerModal({
                   togglePlayPause();
                   return;
                 }
-                if (isFullscreen && !cleanScreen) revealControls();
+                if (effectiveFullscreen && !cleanScreen) revealControls();
                 if (clickPlayTimerRef.current) clearTimeout(clickPlayTimerRef.current);
                 clickPlayTimerRef.current = setTimeout(() => {
                   clickPlayTimerRef.current = null;
@@ -1881,9 +1913,9 @@ export default function PlayerModal({
                 scheduleHideControls();
               }}
               className={`z-40 flex shrink-0 flex-col border-t border-white/10 bg-black/80 text-[10px] text-white/80 transition-opacity duration-300 ${
-                isFullscreen ? 'absolute inset-x-0 bottom-0 backdrop-blur-md' : 'relative'
+                effectiveFullscreen ? 'absolute inset-x-0 bottom-0 backdrop-blur-md' : 'relative'
               } ${
-                isFullscreen && !controlsVisible ? 'pointer-events-none opacity-0' : 'pointer-events-auto opacity-100'
+                effectiveFullscreen && !controlsVisible ? 'pointer-events-none opacity-0' : 'pointer-events-auto opacity-100'
               }`}
             >
               {/* 自定义可点击进度条（替代原生 controls） */}
@@ -2060,9 +2092,9 @@ export default function PlayerModal({
                     type="button"
                     onClick={toggleFullscreen}
                     className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 sm:h-6 sm:w-6"
-                    title={isFullscreen ? '退出全屏 (F / 双击)' : '全屏 (F / 双击)'}
+                    title={effectiveFullscreen ? '退出全屏 (F / 双击)' : '全屏 (F / 双击)'}
                   >
-                    {isFullscreen ? <Minimize2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Maximize2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
+                    {effectiveFullscreen ? <Minimize2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Maximize2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
                   </button>
                 </div>
               </div>
@@ -2142,8 +2174,8 @@ export default function PlayerModal({
               onClick: togglePin,
             },
             {
-              label: isFullscreen ? '退出全屏' : '全屏播放',
-              icon: isFullscreen ? Minimize2 : Maximize2,
+              label: effectiveFullscreen ? '退出全屏' : '全屏播放',
+              icon: effectiveFullscreen ? Minimize2 : Maximize2,
               shortcut: 'F',
               onClick: toggleFullscreen,
             },

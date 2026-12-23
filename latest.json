@@ -1,13 +1,13 @@
 {
-  "version": "1.0.3",
-  "published_at": "2026-12-23T11:34:00+08:00",
-  "notes": "1. Android 接入原生 Media3 / ExoPlayer 硬解播放层：直接调用系统 MediaCodec 硬件解码（天玑 / 骁龙 / 麒麟 / Exynos / 展锐等全处理器通用），彻底解决国产 ROM WebView 无法硬解 HEVC 问题；支持原生全屏、倍速、铺满/适应、横竖屏旋转及无缝自动连播，清理旧的升级 WebView 提示。\n2. 源站真高画质选流与渲染增强（全平台）：支持自动最高 / 1080P / 720P / 540P / 480P / 360P 清晰度切换；新增 WebGL 实时着色器锐化与超分（AMD FSR CAS / 漫剧 Anime4K）与轻量 SVG 滤镜增强，WebGL 失败自动平滑回退。\n3. 播放器与设置页 UI 升级：修复画质与倍速下拉被顶栏裁切问题，清晰度 / 渲染增强 / 倍速统一移至底部控制栏全屏按钮前并向上弹出；重构设置页「画质与渲染增强」与「下载画质与兼容播放」卡片（一键分段清晰度、细轨自定义滑块、精致 Toggle 开关）。",
-  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v1.0.3",
-  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.3/hongguo_1.0.3_win-x64.exe",
+  "version": "1.0.4",
+  "published_at": "2026-12-23T18:07:00+08:00",
+  "notes": "1. 新增精简 TV 交互层（Android TV / 电视盒子）：同一 APK 自动识别 TV 环境进入独立大屏界面，仅保留首页热播、搜索（含 A-Z 虚拟键盘）、追剧历史、播放器与选集 4 个核心页面，全方向键遥控可控并直走 Media3 / ExoPlayer 原生硬解；桌面端可通过 ?tv=1 预览。\n2. Android Media3 / ExoPlayer 稳定性修复：新增 network_security_config.xml 显式放行 127.0.0.1 / localhost 本地明文流；优化仅在 WebView 解码报错（code 3/4）时才释放硬件解码器并无缝切换 ExoPlayer，彻底解决 RESOURCES_RECLAIMED 抢占解码器弹窗问题；原生播放器报错输出完整 errorCodeName 与 cause。\n3. 全平台全屏功能修复：针对 Android WebView 与 iOS WKWebView 缺失 div.requestFullscreen 的限制，新增沉浸伪全屏（隐藏选集栏并保留弹幕与 2.8s 自动隐藏工具栏），桌面端同步补充 webkit 全屏兼容与自动回退。",
+  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v1.0.4",
+  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.4/hongguo_1.0.4_win-x64.exe",
   "windows_mirrors": [
-    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.3/hongguo_1.0.3_win-x64.exe",
-    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.3/hongguo_1.0.3_win-x64.exe",
-    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.3/hongguo_1.0.3_win-x64.exe"
+    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.4/hongguo_1.0.4_win-x64.exe",
+    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.4/hongguo_1.0.4_win-x64.exe",
+    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.4/hongguo_1.0.4_win-x64.exe"
   ],
   "windows_sha256": ""
 }

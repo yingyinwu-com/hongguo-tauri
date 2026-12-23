@@ -13,6 +13,54 @@ export function isNativePlayerAvailable() {
   }
 }
 
+const TV_MODE_KEY = 'hg_tv_mode_v1';
+const TV_UA_RE = /Android TV|GoogleTV|SMART-TV|SmartTV|AFT[A-Z0-9]|MIBOX|Dangbei|Himedia|Skyworth/i;
+
+export function isAndroidTvNative() {
+  if (typeof window === 'undefined') return false;
+  try {
+    return Boolean(window.HongguoNativePlayer?.isAndroidTv?.());
+  } catch {
+    return false;
+  }
+}
+
+export function isTvMode() {
+  if (typeof window === 'undefined') return false;
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    const q = params.get('tv');
+    if (q === '1') return true;
+    if (q === '0') return false;
+  } catch {}
+  try {
+    const stored = window.localStorage.getItem(TV_MODE_KEY);
+    if (stored === '1') return true;
+    if (stored === '0') return false;
+  } catch {}
+  if (isAndroidTvNative()) return true;
+  const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';
+  return TV_UA_RE.test(ua);
+}
+
+export function setManualTvMode(enabled) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (enabled === true) {
+      window.localStorage.setItem(TV_MODE_KEY, '1');
+    } else if (enabled === false) {
+      window.localStorage.setItem(TV_MODE_KEY, '0');
+    } else {
+      window.localStorage.removeItem(TV_MODE_KEY);
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.delete('tv');
+    window.location.replace(url.toString());
+  } catch {
+    window.location.reload();
+  }
+}
+
 export function openNativePlayer({
   url,
   title = '',

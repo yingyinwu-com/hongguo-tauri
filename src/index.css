@@ -236,3 +236,21 @@
     scrollbar-width: none;
   }
 }
+
+/* Android TV / 10-foot 遥控器高对比度焦点环 */
+.tv-focusable {
+  position: relative;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.tv-focusable:focus,
+.tv-focusable:focus-visible {
+  transform: scale(1.04);
+  outline: 3px solid hsl(var(--primary));
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85), 0 12px 28px rgba(0, 0, 0, 0.65);
+  z-index: 20;
+}
