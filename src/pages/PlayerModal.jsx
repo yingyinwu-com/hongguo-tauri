@@ -37,6 +37,19 @@ import {
 import ContextMenu from '../components/ContextMenu.jsx';
 import Select from '../components/Select.jsx';
 import {
+  isNativePlayerAvailable,
+  openNativePlayer,
+  subscribeNativePlayerEvent,
+} from '../lib/nativePlayer';
+import {
+  ENHANCE_MODE_OPTIONS,
+  EnhanceSvgFilters,
+  VIDEO_QUALITY_OPTIONS,
+  VideoEnhanceCanvas,
+  getCssEnhanceFilter,
+  isWebglEnhanceMode,
+} from '../components/VideoEnhance.jsx';
+import {
   addDownloads,
   browseCatalog,
   downloadFfmpeg,
@@ -140,6 +153,10 @@ export default function PlayerModal({
   const [rotatingFp, setRotatingFp] = useState(false);
   const [loopSingle, setLoopSingle] = useState(false);
   const [videoMenu, setVideoMenu] = useState(null);
+  const [videoQuality, setVideoQuality] = useState(() => getPrefs().videoQuality || 'auto');
+  const [enhanceMode, setEnhanceMode] = useState(() => getPrefs().videoEnhanceMode || 'off');
+  const [enhanceStrength, setEnhanceStrength] = useState(() => Number(getPrefs().videoEnhanceStrength) || 0.6);
+  const [webglFallback, setWebglFallback] = useState(false);
   const [autoNextDrama, setAutoNextDrama] = useState(null); // { target, label, seconds }
 
   const videoRef = useRef(null);
@@ -152,6 +169,8 @@ export default function PlayerModal({
   const autoTranscodeRef = useRef(null);
   const autoNextTimerRef = useRef(null);
   const volumeDraggingRef = useRef(false);
+  const autoLaunchNativeRef = useRef(false);
+  const lastNativeVidRef = useRef('');
   const lastSaveRef = useRef(0);
   const pendingSeekRef = useRef(0);
   const pendingSeekTailRef = useRef(false);
@@ -426,7 +445,8 @@ export default function PlayerModal({
     };
   }, []);
 
-  const loadEpisode = useCallback(async (seriesId, ep, seekTo = 0, seekTail = false) => {
+  const loadEpisode = useCallback(async (seriesId, ep, seekTo = 0, seekTail = false, overrideQuality = null) => {
+    const reqQuality = overrideQuality || videoQuality || 'auto';
     setCurrentEp(ep);
     setPlayMeta(null);
     setError('');
@@ -458,7 +478,7 @@ export default function PlayerModal({
               })
               .catch(() => ({ autoTranscodeHevc: false }));
       const [res, settings] = await Promise.all([
-        getPlayUrl(seriesId, ep.vid),
+        getPlayUrl(seriesId, ep.vid, reqQuality),
         settingsPromise,
       ]);
       if (res.has_spade_a) {
@@ -488,7 +508,35 @@ export default function PlayerModal({
     getDanmaku(seriesId, ep.vid)
       .then((res) => setDanmakuList(Array.isArray(res?.items) ? res.items : []))
       .catch(() => setDanmakuList([]));
-  }, [runTranscode]);
+  }, [runTranscode, videoQuality]);
+
+  const handleQualityChange = useCallback((nextQ) => {
+    setVideoQuality(nextQ);
+    savePrefs({ videoQuality: nextQ });
+    if (detail && currentEp) {
+      const curPos = videoRef.current?.currentTime || 0;
+      loadEpisode(detail.series_id, currentEp, curPos, false, nextQ);
+      const label = VIDEO_QUALITY_OPTIONS.find((x) => x.value === nextQ)?.label || nextQ;
+      showToast(`已切换清晰度：${label}`);
+    }
+  }, [detail, currentEp, loadEpisode, showToast]);
+
+  const handleEnhanceModeChange = useCallback((nextMode) => {
+    setEnhanceMode(nextMode);
+    setWebglFallback(false);
+    savePrefs({ videoEnhanceMode: nextMode });
+    const label = ENHANCE_MODE_OPTIONS.find((x) => x.value === nextMode)?.label || nextMode;
+    showToast(`画面增强：${label}`);
+  }, [showToast]);
+
+  const handleWebglFallback = useCallback(() => {
+    setWebglFallback(true);
+    showToast('当前环境不支持 WebGL 着色器，已自动回退轻量锐化');
+  }, [showToast]);
+
+  const effectiveEnhanceMode =
+    webglFallback && isWebglEnhanceMode(enhanceMode) ? 'css-sharp' : enhanceMode;
+  const videoCssFilter = getCssEnhanceFilter(effectiveEnhanceMode, enhanceStrength);
 
   const handlePlayPrevEp = useCallback(() => {
     if (!detail?.episodes?.length || !currentEp) return;
@@ -1043,6 +1091,85 @@ export default function PlayerModal({
     }
   };
 
+  const launchNativeForCurrent = useCallback((urlOverride, metaOverride, epOverride, seekSec = 0) => {
+    const targetUrl = urlOverride || playUrl;
+    const ep = epOverride || currentEp;
+    if (!isNativePlayerAvailable() || !targetUrl || !detail || !ep) return false;
+    const idx = detail.episodes?.findIndex((e) => e.vid === ep.vid) ?? -1;
+    const hasPrev = idx > 0;
+    const hasNext = idx >= 0 && detail.episodes ? idx < detail.episodes.length - 1 : false;
+    const v = videoRef.current;
+    if (v && !v.paused) v.pause();
+    const startSec = Number.isFinite(seekSec) ? seekSec : (v?.currentTime || 0);
+    lastNativeVidRef.current = ep.vid;
+    return openNativePlayer({
+      url: targetUrl,
+      title: detail.series_title || drama.series_title,
+      subtitle: `第 ${ep.index} 集`,
+      startTime: startSec,
+      speed: effectiveSpeed,
+      fitMode,
+      hasPrev,
+      hasNext,
+    });
+  }, [playUrl, currentEp, detail, drama.series_title, effectiveSpeed, fitMode]);
+
+  useEffect(() => {
+    if (!isNativePlayerAvailable()) return undefined;
+    return subscribeNativePlayerEvent((evt) => {
+      if (!evt || !detail || !currentEp) return;
+      const pos = Number(evt.positionSec) || 0;
+      if (evt.speed && Number(evt.speed) >= 0.75 && Number(evt.speed) <= 3) {
+        changeSpeed(Number(evt.speed));
+      }
+      if (evt.fitMode === 'cover' || evt.fitMode === 'contain') {
+        setFitMode(saveSeriesFitMode(drama.series_id, evt.fitMode));
+      }
+      if (pos > 0) {
+        if (videoRef.current) videoRef.current.currentTime = pos;
+        lastUiTimeRef.current = pos;
+        setCurTime(pos);
+        saveWatchProgress({
+          series_id: detail.series_id,
+          series_title: detail.series_title,
+          cover: detail.cover || drama.cover || '',
+          episode_count: detail.episode_count,
+          episode_index: currentEp.index,
+          vid: currentEp.vid,
+          position: Math.floor(pos),
+          source: drama.source || undefined,
+        });
+      }
+      const idx = detail.episodes?.findIndex((e) => e.vid === currentEp.vid) ?? -1;
+      if (evt.action === 'prev' && idx > 0) {
+        autoLaunchNativeRef.current = true;
+        loadEpisode(detail.series_id, detail.episodes[idx - 1], 0);
+      } else if ((evt.action === 'next' || evt.action === 'ended') && idx >= 0 && idx < (detail.episodes?.length || 0) - 1) {
+        autoLaunchNativeRef.current = true;
+        loadEpisode(detail.series_id, detail.episodes[idx + 1], 0);
+      } else if (evt.action === 'ended') {
+        autoLaunchNativeRef.current = false;
+        handleEnded();
+      } else {
+        autoLaunchNativeRef.current = false;
+        if (evt.action === 'error' && evt.error) {
+          setVideoError(`原生硬解播放失败：${evt.error}`);
+        }
+      }
+    });
+  }, [detail, currentEp, drama, changeSpeed, loadEpisode, handleEnded]);
+
+  // 切集后如处于原生硬解连播模式，自动无缝拉起 ExoPlayer；HEVC 片源在安卓端直接走原生硬解
+  useEffect(() => {
+    if (!isNativePlayerAvailable() || !playUrl || !currentEp || !detail || loadingPlay) return;
+    if (lastNativeVidRef.current === currentEp.vid && !autoLaunchNativeRef.current) return;
+    const isHevc = String(playMeta?.codec || '').toLowerCase() === 'hevc';
+    if (autoLaunchNativeRef.current || isHevc) {
+      autoLaunchNativeRef.current = false;
+      launchNativeForCurrent(playUrl, playMeta, currentEp, pendingSeekRef.current || 0);
+    }
+  }, [playUrl, playMeta, currentEp, detail, loadingPlay, launchNativeForCurrent]);
+
   const addBlockedWord = (e) => {
     e.preventDefault();
     const w = blockedInput.trim();
@@ -1220,15 +1347,6 @@ export default function PlayerModal({
               >
                 <SkipForward className="h-3.5 w-3.5" />
               </button>
-              <Select
-                value={speed}
-                onChange={(v) => changeSpeed(Number(v))}
-                theme="dark"
-                align="right"
-                title="倍速 (S/D)"
-                className="h-7 px-2 text-[11px]"
-                options={SPEEDS.map((s) => ({ value: s, label: `${s}x` }))}
-              />
               <button
                 onClick={() => {
                   setCleanScreen(false);
@@ -1302,14 +1420,17 @@ export default function PlayerModal({
           )}
 
           <div className="relative flex flex-1 items-center justify-center overflow-hidden">
+            <EnhanceSvgFilters />
             {/* 常驻 <video> 元素（不设 key={playUrl}，切集不卸载），确保全屏与画中画跨集不断开 */}
             <video
               ref={videoRef}
               src={playUrl || undefined}
+              crossOrigin="anonymous"
               preload="auto"
               autoPlay
               loop={loopSingle}
               playsInline
+              style={videoCssFilter !== 'none' ? { filter: videoCssFilter } : undefined}
               onClick={() => {
                 if (minimized) {
                   togglePlayPause();
@@ -1374,17 +1495,24 @@ export default function PlayerModal({
               onError={(e) => {
                 if (!e.currentTarget.getAttribute('src')) return;
                 const code = e.currentTarget.error?.code;
+                // 安卓端遇到解码错误（code 3 / 4）直接自动切换原生 ExoPlayer 硬解，不再提示升级 WebView
+                if (isNativePlayerAvailable() && (code === 3 || code === 4) && lastNativeVidRef.current !== currentEp?.vid) {
+                  showToast('正在切换至原生硬件解码播放...');
+                  if (launchNativeForCurrent(playUrl, playMeta, currentEp, e.currentTarget.currentTime || 0)) {
+                    return;
+                  }
+                }
                 const msgMap = {
                   1: '视频加载已中止',
                   2: '网络中断，视频流读取失败',
                   3: playMeta?.codec === 'hevc'
                     ? (IS_MOBILE
-                      ? '当前系统 WebView 无法解码该 HEVC 编码，建议升级 Android System WebView 或使用外部播放器打开'
+                      ? '当前播放层无法解码该 HEVC 片源，请点击「原生硬解播放」或使用外部播放器打开'
                       : '当前系统无法解码 HEVC 视频，请点击「转码」为 H.264 播放')
                     : '视频解码失败，请尝试切换集数或重试播放',
                   4: playMeta?.codec === 'hevc'
                     ? (IS_MOBILE
-                      ? '当前设备系统 WebView 不支持该 HEVC 片源，可复制链接用 VLC / MX Player 等外部播放器打开，或升级 Android System WebView'
+                      ? '当前播放层不支持该 HEVC 片源，请点击「原生硬解播放」或使用外部播放器打开'
                       : '当前设备不支持该 HEVC 片源，请转码为 H.264 后播放')
                     : '视频格式暂不支持或片源已失效',
                 };
@@ -1396,6 +1524,14 @@ export default function PlayerModal({
               onTimeUpdate={handleTimeUpdate}
               onEnded={handleEnded}
               className={`relative z-10 h-full w-full bg-transparent ${fitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
+            />
+            <VideoEnhanceCanvas
+              videoRef={videoRef}
+              mode={effectiveEnhanceMode}
+              strength={enhanceStrength}
+              fitMode={fitMode}
+              active={Boolean(playUrl) && !loadingPlay && !transcoding && !videoError && !error}
+              onFallback={handleWebglFallback}
             />
 
             {(loadingDetail || loadingPlay || transcoding) ? (
@@ -1570,9 +1706,21 @@ export default function PlayerModal({
                       <AlertCircle className="h-6 w-6" />
                       <p className="text-xs leading-relaxed">{videoError}</p>
                       <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                        {isNativePlayerAvailable() && playUrl && (
+                          <button
+                            type="button"
+                            onClick={() => launchNativeForCurrent(playUrl, playMeta, currentEp, videoRef.current?.currentTime || 0)}
+                            className="rounded-md bg-emerald-600 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-emerald-500"
+                          >
+                            原生硬解播放
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => detail && currentEp && loadEpisode(detail.series_id, currentEp, 0)}
+                          onClick={() => {
+                            lastNativeVidRef.current = '';
+                            if (detail && currentEp) loadEpisode(detail.series_id, currentEp, 0);
+                          }}
                           className="rounded-md border border-white/15 px-3 py-1.5 text-[11px] text-white hover:bg-white/10"
                         >
                           重试本集
@@ -1784,12 +1932,12 @@ export default function PlayerModal({
                   </span>
                 </div>
 
-                <span className="hidden truncate text-white/45 xl:inline">
+                <span className="hidden truncate text-white/40 2xl:inline">
                   空格 暂停 · P/N 或 [/] 上下集 · ←/→ 快退快进 · S/D 调速 · H 清屏 · F/Enter 全屏
                 </span>
 
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <span className="hidden tabular-nums text-white/55 sm:inline">
+                  <span className="hidden tabular-nums text-white/55 lg:inline">
                     {filteredDanmaku.length > 0 ? `${filteredDanmaku.length} 条弹幕` : '暂无弹幕'}
                   </span>
                   <div className="flex items-center gap-1">
@@ -1861,6 +2009,36 @@ export default function PlayerModal({
                       </div>
                     </div>
                   </div>
+                  <Select
+                    value={videoQuality}
+                    onChange={handleQualityChange}
+                    theme="dark"
+                    align="right"
+                    placement="top"
+                    title="源站清晰度切换"
+                    className="h-8 border-transparent bg-white/10 px-2 text-[11px] font-medium text-white/90 hover:bg-white/20 sm:h-6 sm:px-2 sm:text-[10.5px]"
+                    options={VIDEO_QUALITY_OPTIONS}
+                  />
+                  <Select
+                    value={enhanceMode}
+                    onChange={handleEnhanceModeChange}
+                    theme="dark"
+                    align="right"
+                    placement="top"
+                    title="实时画质增强（WebGL CAS / 漫剧超分 / SVG 锐化）"
+                    className="hidden h-8 border-transparent bg-white/10 px-2 text-[11px] font-medium text-white/90 hover:bg-white/20 sm:inline-flex sm:h-6 sm:px-2 sm:text-[10.5px]"
+                    options={ENHANCE_MODE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                  />
+                  <Select
+                    value={speed}
+                    onChange={(v) => changeSpeed(Number(v))}
+                    theme="dark"
+                    align="right"
+                    placement="top"
+                    title="倍速 (S/D)"
+                    className="h-8 border-transparent bg-white/10 px-2 text-[11px] font-medium tabular-nums text-white/90 hover:bg-white/20 sm:h-6 sm:px-2 sm:text-[10.5px]"
+                    options={SPEEDS.map((s) => ({ value: s, label: `${s}x` }))}
+                  />
                   <button
                     type="button"
                     onClick={toggleFullscreen}

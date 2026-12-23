@@ -113,9 +113,10 @@ export function getSeriesDetail(seriesId) {
   return devFetch('detail', { series_id: seriesId });
 }
 
-export function getPlayUrl(seriesId, vid) {
-  if (isTauri()) return tauriInvoke('get_play_url', { seriesId, vid });
-  return devFetch('play', { series_id: seriesId, vid });
+export function getPlayUrl(seriesId, vid, quality = 'auto') {
+  const q = quality && quality !== 'auto' ? quality : 'auto';
+  if (isTauri()) return tauriInvoke('get_play_url', { seriesId, vid, quality: q });
+  return devFetch('play', { series_id: seriesId, vid, quality: q });
 }
 
 export function getComments(seriesId, vid = '') {

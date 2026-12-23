@@ -185,23 +185,8 @@ jobs:
       - name: Initialize Android project
         run: npx tauri android init --ci --skip-targets-install
 
-      - name: Enable cleartext HTTP traffic in AndroidManifest
-        shell: bash
-        run: |
-          node -e '
-            const fs = require("fs");
-            const manifest = "src-tauri/gen/android/app/src/main/AndroidManifest.xml";
-            if (!fs.existsSync(manifest)) {
-              console.error("AndroidManifest.xml not found:", manifest);
-              process.exit(1);
-            }
-            let xml = fs.readFileSync(manifest, "utf8");
-            if (!xml.includes("android:usesCleartextTraffic")) {
-              xml = xml.replace(/<application\b/, "<application android:usesCleartextTraffic=\"true\"");
-              fs.writeFileSync(manifest, xml, "utf8");
-              console.log("Injected android:usesCleartextTraffic=true");
-            }
-          '
+      - name: Patch Android project (Cleartext HTTP & Media3/ExoPlayer native layer)
+        run: python3 scripts/patch_android_project.py
 
       - name: Build Android APK (ARM64)
         run: npx tauri android build --apk --target aarch64

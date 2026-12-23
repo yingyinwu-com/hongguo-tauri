@@ -100,8 +100,17 @@ async fn get_series_detail(series_id: String) -> Result<SeriesDetailResponse, St
 }
 
 #[tauri::command]
-async fn get_play_url(series_id: String, vid: String) -> Result<PlayUrlResponse, String> {
-    let cache_key = format!("{series_id}:{vid}");
+async fn get_play_url(
+    series_id: String,
+    vid: String,
+    quality: Option<String>,
+) -> Result<PlayUrlResponse, String> {
+    let q_norm = quality
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "auto".to_string());
+    let cache_key = format!("{series_id}:{vid}:{q_norm}");
     if let Some((ts, cached)) = play_url_cache().lock().await.get(&cache_key).cloned() {
         let local_ok = cached
             .local_path
@@ -116,13 +125,17 @@ async fn get_play_url(series_id: String, vid: String) -> Result<PlayUrlResponse,
         || series_id.starts_with("xifan:")
         || vid.starts_with("hema:")
         || series_id.starts_with("hema:");
+    let pref = app_playback::QualityPref {
+        target: q_norm.clone(),
+        allow_lower: true,
+    };
     let raw = if vid.starts_with("xifan:") || series_id.starts_with("xifan:") {
         multi_source::get_xifan_play_url(&vid).await?
     } else if vid.starts_with("hema:") || series_id.starts_with("hema:") {
         multi_source::get_hema_play_url(&vid).await?
     } else {
-        // 优先走 App 端直连取链，避免网页端受限或超时拖慢首帧；失败再回退网页端
-        match app_playback::fetch_app_play_url(&vid).await {
+        // 优先走 App 端直连按清晰度偏好选流，避免网页端受限或超时拖慢首帧；失败再回退网页端
+        match app_playback::fetch_app_play_url_with_pref(&vid, &pref).await {
             Ok(res) => res,
             Err(_) => hongguo::fetch_play_url(&series_id, &vid).await?,
         }
@@ -134,7 +147,7 @@ async fn get_play_url(series_id: String, vid: String) -> Result<PlayUrlResponse,
         {
             // 片源直链可能临时失效或单节点限流，自动刷新一次直链并重试下载
             tokio::time::sleep(Duration::from_millis(200)).await;
-            let retry_raw = match app_playback::fetch_app_play_url(&vid).await {
+            let retry_raw = match app_playback::fetch_app_play_url_with_pref(&vid, &pref).await {
                 Ok(res) => res,
                 Err(_) => hongguo::fetch_play_url(&series_id, &vid).await?,
             };

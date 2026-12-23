@@ -16,6 +16,7 @@ export default function Select({
   theme = 'auto',
   title,
   align = 'left', // left | right
+  placement = 'bottom', // bottom | top
   fullWidth = false,
 }) {
   const [open, setOpen] = useState(false);
@@ -61,11 +62,13 @@ export default function Select({
 
       {open && (
         <div
-          className={`absolute top-full z-50 mt-1.5 max-h-60 min-w-full overflow-y-auto rounded-xl border p-1 shadow-2xl animate-page-in ${
+          className={`absolute z-[60] max-h-64 min-w-full overflow-y-auto rounded-xl border p-1 shadow-2xl animate-page-in ${
+            placement === 'top' ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+          } ${
             align === 'right' ? 'right-0' : 'left-0'
           } ${
             isDark
-              ? 'border-white/15 bg-zinc-900/95 text-zinc-100 shadow-black/70'
+              ? 'border-white/15 bg-zinc-900/95 text-zinc-100 shadow-black/70 backdrop-blur-xl'
               : 'border-border/80 bg-card/95 text-foreground shadow-black/25 backdrop-blur-xl'
           } ${menuClassName}`}
         >

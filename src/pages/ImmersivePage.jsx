@@ -39,6 +39,13 @@ import {
   saveSeriesFitMode,
   saveWatchProgress,
 } from '../lib/storage';
+import {
+  EnhanceSvgFilters,
+  VideoEnhanceCanvas,
+  getCssEnhanceFilter,
+  isWebglEnhanceMode,
+} from '../components/VideoEnhance.jsx';
+import { isNativePlayerAvailable, openNativePlayer } from '../lib/nativePlayer';
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 const MAX_SAFE_SPEED = 3;
@@ -99,6 +106,7 @@ export default function ImmersivePage({
     const saved = Number(getPrefs().playbackSpeed);
     return SPEEDS.includes(saved) ? saved : 1;
   });
+  const [webglFallback, setWebglFallback] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
@@ -142,9 +150,12 @@ export default function ImmersivePage({
       if (v && !v.paused) v.pause();
       setIsPlaying(false);
     } else {
-      // 从影院返回时同步可能被修改的全局倍速
-      const saved = Number(getPrefs().playbackSpeed);
+      // 从影院返回时同步可能被修改的全局倍速与画质增强偏好
+      const latestPrefs = getPrefs();
+      setPrefs(latestPrefs);
+      const saved = Number(latestPrefs.playbackSpeed);
       if (SPEEDS.includes(saved)) setSpeed(saved);
+      setWebglFallback(false);
     }
   }, [suspended]);
 
@@ -269,14 +280,15 @@ export default function ImmersivePage({
   }, []);
 
   const fetchPlayUrlCached = useCallback(async (seriesId, vid) => {
-    const key = `${seriesId}:${vid}`;
+    const q = prefs.videoQuality || 'auto';
+    const key = `${seriesId}:${vid}:${q}`;
     if (urlCacheRef.current.has(key)) return urlCacheRef.current.get(key);
-    const res = await getPlayUrl(seriesId, vid);
+    const res = await getPlayUrl(seriesId, vid, q);
     if (!res?.has_spade_a && res?.url) {
       urlCacheRef.current.set(key, res);
     }
     return res;
-  }, []);
+  }, [prefs.videoQuality]);
 
   // 智能延迟预取：仅在当前剧播放稳定（进度 >= 30%）后才在后台拉取下一部剧第 1 集播放地址，不抢首帧带宽
   const prefetchNextMedia = useCallback(async (drama) => {
@@ -665,6 +677,13 @@ export default function ImmersivePage({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [suspended, goNext, goPrev, togglePlay, toggleDanmaku, cleanScreen, detail, currentEp, loadEpisodePlay, showToast, speed, changeSpeed]);
 
+  const effectiveEnhanceMode = prefs.immersiveEnhanceEnabled
+    ? webglFallback && isWebglEnhanceMode(prefs.videoEnhanceMode)
+      ? 'css-sharp'
+      : prefs.videoEnhanceMode || 'off'
+    : 'off';
+  const immersiveCssFilter = getCssEnhanceFilter(effectiveEnhanceMode, prefs.videoEnhanceStrength);
+
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   return (
@@ -814,35 +833,48 @@ export default function ImmersivePage({
             {/* 居中竖屏播放器（手机端全宽沉浸，桌面端居中竖屏卡片） */}
             <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-black md:aspect-[9/16] md:w-auto md:max-w-[calc(100vw-240px)] md:rounded-2xl md:shadow-2xl md:ring-1 md:ring-white/15">
               {playUrl ? (
-                <video
-                  ref={videoRef}
-                  src={playUrl}
-                  autoPlay={!suspended}
-                  playsInline
-                  muted={muted}
-                  onClick={() => {
-                    if (Date.now() - lastSwipeAtRef.current < 280) return;
-                    togglePlay();
-                  }}
-                  onPlay={() => {
-                    if (suspendedRef.current) {
-                      videoRef.current?.pause();
-                      setIsPlaying(false);
-                      return;
-                    }
-                    setIsPlaying(true);
-                  }}
-                  onPause={() => setIsPlaying(false)}
-                  onLoadedMetadata={(e) => {
-                    const safe = Math.min(MAX_SAFE_SPEED, Math.max(0.75, Number(speed) || 1));
-                    e.currentTarget.defaultPlaybackRate = safe;
-                    e.currentTarget.playbackRate = safe;
-                  }}
-                  onTimeUpdate={handleTimeUpdate}
-                  onEnded={handleEnded}
-                  onError={() => setPlayError('当前视频流解码或加载失败，可跳过到下一部或在完整播放器中打开')}
-                  className={`h-full w-full cursor-pointer ${fitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
-                />
+                <>
+                  <EnhanceSvgFilters />
+                  <video
+                    ref={videoRef}
+                    src={playUrl}
+                    crossOrigin="anonymous"
+                    autoPlay={!suspended}
+                    playsInline
+                    muted={muted}
+                    style={immersiveCssFilter !== 'none' ? { filter: immersiveCssFilter } : undefined}
+                    onClick={() => {
+                      if (Date.now() - lastSwipeAtRef.current < 280) return;
+                      togglePlay();
+                    }}
+                    onPlay={() => {
+                      if (suspendedRef.current) {
+                        videoRef.current?.pause();
+                        setIsPlaying(false);
+                        return;
+                      }
+                      setIsPlaying(true);
+                    }}
+                    onPause={() => setIsPlaying(false)}
+                    onLoadedMetadata={(e) => {
+                      const safe = Math.min(MAX_SAFE_SPEED, Math.max(0.75, Number(speed) || 1));
+                      e.currentTarget.defaultPlaybackRate = safe;
+                      e.currentTarget.playbackRate = safe;
+                    }}
+                    onTimeUpdate={handleTimeUpdate}
+                    onEnded={handleEnded}
+                    onError={() => setPlayError('当前视频流解码或加载失败，可跳过到下一部或在完整播放器中打开')}
+                    className={`h-full w-full cursor-pointer ${fitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
+                  />
+                  <VideoEnhanceCanvas
+                    videoRef={videoRef}
+                    mode={effectiveEnhanceMode}
+                    strength={prefs.videoEnhanceStrength || 0.6}
+                    fitMode={fitMode}
+                    active={Boolean(playUrl) && !loadingPlay && !playError && !suspended}
+                    onFallback={() => setWebglFallback(true)}
+                  />
+                </>
               ) : currentDrama.cover ? (
                 <img
                   src={currentDrama.cover}
@@ -885,6 +917,28 @@ export default function ImmersivePage({
                   <AlertCircle className="h-7 w-7 text-amber-400" />
                   <p className="text-xs leading-relaxed text-white/85">{playError}</p>
                   <div className="flex flex-wrap items-center justify-center gap-2">
+                    {isNativePlayerAvailable() && playUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          videoRef.current?.pause();
+                          setIsPlaying(false);
+                          openNativePlayer({
+                            url: playUrl,
+                            title: detail?.series_title || currentDrama.series_title,
+                            subtitle: currentEp ? `第 ${currentEp.index} 集` : '',
+                            startTime: videoRef.current?.currentTime || 0,
+                            speed,
+                            fitMode,
+                            hasPrev: false,
+                            hasNext: false,
+                          });
+                        }}
+                        className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white"
+                      >
+                        原生硬解播放
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openInFullPlayer({ ...currentDrama, source: currentDrama.source || 'hongguo' })}

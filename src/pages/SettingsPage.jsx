@@ -18,6 +18,14 @@ import {
   RotateCcw,
   Wrench,
   Upload,
+  Sparkles,
+  SlidersHorizontal,
+  Eye,
+  Wand2,
+  Zap,
+  Contrast,
+  Check,
+  HardDrive,
 } from 'lucide-react';
 import {
   APP_VERSION,
@@ -46,6 +54,7 @@ import {
   savePrefs,
 } from '../lib/storage';
 import Select from '../components/Select.jsx';
+import { ENHANCE_MODE_OPTIONS, VIDEO_QUALITY_OPTIONS } from '../components/VideoEnhance.jsx';
 
 const SOURCE_LABEL = {
   custom: '已指定本地路径',
@@ -79,6 +88,39 @@ const QUALITY_OPTIONS = [
   { value: '540p', label: '540p 标清' },
   { value: '360p', label: '360p 流畅' },
 ];
+
+const ENHANCE_ICON_MAP = {
+  off: Eye,
+  cas: Sparkles,
+  anime4k: Wand2,
+  'css-sharp': Zap,
+  'css-vivid': Contrast,
+};
+
+function ToggleSwitch({ checked, onChange, label }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={Boolean(checked)}
+      aria-label={label}
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onChange(!checked);
+      }}
+      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+        checked ? 'bg-primary' : 'bg-muted-foreground/25'
+      }`}
+    >
+      <span
+        className={`pointer-events-none inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+          checked ? 'translate-x-[18px]' : 'translate-x-[3px]'
+        }`}
+      />
+    </button>
+  );
+}
 
 function formatBytes(n) {
   const v = Number(n) || 0;
@@ -497,81 +539,245 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
         </div>
       </section>
 
-      {/* 下载与播放兼容性 */}
+      {/* 画质与渲染增强 */}
       <section className="space-y-4 rounded-xl border border-border/70 bg-card/75 p-5 backdrop-blur-md">
-        <h3 className="text-sm font-semibold">下载画质与兼容播放</h3>
-        <div className="space-y-2">
-          <label className="text-xs font-medium">默认下载目录</label>
-          <input
-            type="text"
-            value={downloadDir}
-            onChange={(e) => setDownloadDir(e.target.value)}
-            className="w-full rounded-md border bg-background px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-primary/40"
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-2 text-sm font-semibold">
+            <Sparkles className="h-4 w-4 text-primary" />
+            画质与渲染增强
+          </h3>
+          <span className="rounded-full border border-border/70 bg-background/60 px-2.5 py-0.5 text-[10.5px] text-muted-foreground">
+            全平台实时生效
+          </span>
+        </div>
+
+        {/* 默认清晰度分段选择 + 锐化强度细轨滑块 */}
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-border/70 bg-background/45 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-foreground">默认播放清晰度</span>
+              <span className="text-[10.5px] text-muted-foreground">无目标档位自动降级</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {VIDEO_QUALITY_OPTIONS.map((opt) => {
+                const active = (prefs.videoQuality || 'auto') === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => {
+                      updatePref({ videoQuality: opt.value });
+                      setNotice(`默认播放清晰度已设为：${opt.label}`);
+                    }}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-all ${
+                      active
+                        ? 'bg-primary text-primary-foreground shadow-sm shadow-primary/25'
+                        : 'border border-border/70 bg-card/70 text-muted-foreground hover:bg-secondary hover:text-foreground'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-border/70 bg-background/45 p-3.5">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-foreground">锐化增强强度</span>
+              <span className="rounded-md bg-primary/12 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-primary">
+                {Math.round((Number(prefs.videoEnhanceStrength) || 0.6) * 100)}%
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              <div
+                role="slider"
+                aria-label="锐化增强强度"
+                aria-valuemin={20}
+                aria-valuemax={100}
+                aria-valuenow={Math.round((Number(prefs.videoEnhanceStrength) || 0.6) * 100)}
+                tabIndex={0}
+                onPointerDown={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+                  const val = Math.round((0.2 + ratio * 0.8) * 20) / 20;
+                  updatePref({ videoEnhanceStrength: Number(val.toFixed(2)) });
+                }}
+                onPointerMove={(e) => {
+                  if (e.buttons !== 1) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+                  const val = Math.round((0.2 + ratio * 0.8) * 20) / 20;
+                  updatePref({ videoEnhanceStrength: Number(val.toFixed(2)) });
+                }}
+                className="group relative flex h-5 cursor-pointer touch-none items-center rounded-full"
+              >
+                <div className="relative h-1.5 w-full rounded-full bg-secondary">
+                  <div
+                    className="absolute inset-y-0 left-0 rounded-full bg-primary"
+                    style={{
+                      width: `${Math.round((((Number(prefs.videoEnhanceStrength) || 0.6) - 0.2) / 0.8) * 100)}%`,
+                    }}
+                  >
+                    <span className="absolute right-0 top-1/2 h-3 w-3 -translate-y-1/2 translate-x-1/2 rounded-full border-2 border-primary bg-background shadow-sm transition-transform group-hover:scale-110" />
+                  </div>
+                </div>
+              </div>
+              <div className="flex justify-between text-[10px] text-muted-foreground">
+                <span>柔和 20%</span>
+                <span>推荐 50%–75%</span>
+                <span>强效 100%</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* 渲染增强模式卡片 */}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+          {ENHANCE_MODE_OPTIONS.map((opt) => {
+            const active = (prefs.videoEnhanceMode || 'off') === opt.value;
+            const Icon = ENHANCE_ICON_MAP[opt.value] || Sparkles;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => {
+                  updatePref({ videoEnhanceMode: opt.value });
+                  setNotice(`画面渲染增强已切换为：${opt.fullLabel}`);
+                }}
+                className={`relative flex flex-col items-start gap-1.5 rounded-xl border p-3 text-left transition-all ${
+                  active
+                    ? 'border-primary/60 bg-primary/10 shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.25)]'
+                    : 'border-border/70 bg-background/45 hover:bg-secondary/60'
+                }`}
+              >
+                <div className="flex w-full items-center justify-between">
+                  <span
+                    className={`flex h-7 w-7 items-center justify-center rounded-lg ${
+                      active ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                  </span>
+                  {active && <Check className="h-3.5 w-3.5 text-primary" />}
+                </div>
+                <span className="mt-0.5 text-xs font-semibold text-foreground">{opt.label}</span>
+                <span className="line-clamp-2 text-[10.5px] leading-snug text-muted-foreground">{opt.desc}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 沉浸刷剧同步开关 */}
+        <div
+          onClick={() => updatePref({ immersiveEnhanceEnabled: !prefs.immersiveEnhanceEnabled })}
+          className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-border/70 bg-background/45 px-4 py-3 transition-colors hover:bg-secondary/40"
+        >
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-foreground">沉浸刷剧同步启用画质增强</div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              默认仅在影院播放器启用以节省电量；开启后沉浸刷剧将自动同步上方预设。
+            </p>
+          </div>
+          <ToggleSwitch
+            checked={Boolean(prefs.immersiveEnhanceEnabled)}
+            onChange={(val) => updatePref({ immersiveEnhanceEnabled: val })}
+            label="沉浸刷剧同步启用画质增强"
           />
         </div>
-        <div className="grid grid-cols-1 items-stretch gap-3 sm:grid-cols-2">
-          <div className="flex flex-col justify-center gap-2 rounded-lg border border-border/70 bg-background/40 p-3.5">
-            <label className="text-xs font-medium">默认下载清晰度</label>
+      </section>
+
+      {/* 下载与播放兼容性 */}
+      <section className="space-y-4 rounded-xl border border-border/70 bg-card/75 p-5 backdrop-blur-md">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-2 text-sm font-semibold">
+            <SlidersHorizontal className="h-4 w-4 text-primary" />
+            下载画质与兼容播放
+          </h3>
+          <button
+            onClick={handleSaveSettings}
+            disabled={saving}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+            保存设置
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <div className="flex flex-col justify-between gap-2 rounded-xl border border-border/70 bg-background/45 p-3.5">
+            <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <HardDrive className="h-3.5 w-3.5 text-muted-foreground" />
+              默认下载目录
+            </label>
+            <input
+              type="text"
+              value={downloadDir}
+              onChange={(e) => setDownloadDir(e.target.value)}
+              className="h-9 w-full rounded-lg border border-border/80 bg-card/80 px-3 text-xs outline-none transition-colors focus:border-primary/60"
+            />
+          </div>
+          <div className="flex flex-col justify-between gap-2 rounded-xl border border-border/70 bg-background/45 p-3.5">
+            <label className="text-xs font-medium text-foreground">默认下载清晰度</label>
             <Select
               value={downloadQuality}
               onChange={(v) => setDownloadQuality(v)}
               fullWidth
-              className="h-9 px-3 bg-background"
+              className="h-9 rounded-lg px-3"
               options={QUALITY_OPTIONS}
             />
           </div>
-          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border/70 bg-background/40 p-3.5 transition-colors hover:bg-accent/30">
-            <input
-              type="checkbox"
-              checked={allowLowerQuality}
-              onChange={(e) => setAllowLowerQuality(e.target.checked)}
-              className="mt-0.5 accent-primary"
-            />
-            <div>
-              <p className="text-xs font-medium">允许自动降级下载低画质</p>
-              <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                关闭后会严格按所选清晰度下载，未获取到目标画质时直接报错，不会自动落盘低画质文件。
+        </div>
+
+        <div className="divide-y divide-border/60 rounded-xl border border-border/70 bg-background/45">
+          <div
+            onClick={() => setAllowLowerQuality((v) => !v)}
+            className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-secondary/35"
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-foreground">允许自动降级下载低画质</p>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                关闭后严格按所选清晰度下载，未获取到目标画质时直接报错，不会落盘低画质文件。
               </p>
             </div>
-          </label>
-        </div>
-        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border/70 bg-background/40 p-3.5 transition-colors hover:bg-accent/30">
-          <input
-            type="checkbox"
-            checked={bypassProxyDirect}
-            onChange={(e) => setBypassProxyDirect(e.target.checked)}
-            className="mt-0.5 accent-primary"
-          />
-          <div>
-            <p className="text-xs font-medium">绕过系统代理直连片源（推荐开启）</p>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">
-              直接连接国内片源服务，避免系统代理导致加载超时、地区限制或风控拦截；保存后立即生效。
-            </p>
+            <ToggleSwitch
+              checked={allowLowerQuality}
+              onChange={setAllowLowerQuality}
+              label="允许自动降级下载低画质"
+            />
           </div>
-        </label>
-        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border/70 bg-background/40 p-3.5 transition-colors hover:bg-accent/30">
-          <input
-            type="checkbox"
-            checked={autoTranscodeHevc}
-            onChange={(e) => setAutoTranscodeHevc(e.target.checked)}
-            className="mt-0.5 accent-primary"
-          />
-          <div>
-            <p className="text-xs font-medium">高清兼容编码自动转码</p>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">
-              开启后，遇到仅高清兼容编码片源时自动转码为通用格式缓存播放（首次转码需等待数秒）。
-            </p>
-          </div>
-        </label>
-        <div className="flex justify-end">
-          <button
-            onClick={handleSaveSettings}
-            disabled={saving}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+          <div
+            onClick={() => setBypassProxyDirect((v) => !v)}
+            className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-secondary/35"
           >
-            <Save className="h-3.5 w-3.5" />
-            保存设置
-          </button>
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-foreground">绕过系统代理直连片源（推荐开启）</p>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                直接连接国内片源服务，避免系统代理导致加载超时、地区限制或风控拦截；保存后立即生效。
+              </p>
+            </div>
+            <ToggleSwitch
+              checked={bypassProxyDirect}
+              onChange={setBypassProxyDirect}
+              label="绕过系统代理直连片源"
+            />
+          </div>
+          <div
+            onClick={() => setAutoTranscodeHevc((v) => !v)}
+            className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-secondary/35"
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-foreground">高清兼容编码自动转码</p>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                开启后，遇到仅高清兼容编码片源时自动转码为通用格式缓存播放（首次转码需等待数秒）。
+              </p>
+            </div>
+            <ToggleSwitch
+              checked={autoTranscodeHevc}
+              onChange={setAutoTranscodeHevc}
+              label="高清兼容编码自动转码"
+            />
+          </div>
         </div>
       </section>
 

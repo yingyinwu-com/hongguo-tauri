@@ -1,0 +1,592 @@
+#!/usr/bin/env python3
+"""为 Tauri 生成的 Android 工程注入 Media3/ExoPlayer 原生硬解播放层。
+
+作用：
+1. 开启 android:usesCleartextTraffic="true"，支持本地 127.0.0.1 流媒体代理。
+2. 注册 NativePlayerActivity（ExoPlayer / Media3），直接调用系统 MediaCodec
+   硬件解码器，全处理器（天玑 / 骁龙 / 麒麟 / Exynos / 展锐等）硬解 HEVC。
+3. 在 MainActivity 注入 @JavascriptInterface（window.HongguoNativePlayer），
+   支持前端无缝拉起原生播放器并接收进度、倍速、上一集/下一集与播完回调。
+"""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+ANDROID_DIR = ROOT / "src-tauri" / "gen" / "android"
+APP_DIR = ANDROID_DIR / "app"
+MANIFEST_PATH = APP_DIR / "src" / "main" / "AndroidManifest.xml"
+JAVA_ROOT = APP_DIR / "src" / "main" / "java"
+
+MEDIA3_VERSION = "1.5.1"
+
+NATIVE_PLAYER_ACTIVITY_TEMPLATE = """package __PACKAGE__
+
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.annotation.OptIn
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+
+class NativePlayerActivity : AppCompatActivity() {
+
+    private var player: ExoPlayer? = null
+    private lateinit var playerView: PlayerView
+    private lateinit var loadingView: ProgressBar
+    private lateinit var topBar: LinearLayout
+    private lateinit var speedBtn: TextView
+    private lateinit var fitBtn: TextView
+
+    private var currentSpeed: Float = 1.0f
+    private var fitMode: String = "contain"
+    private var isLandscape: Boolean = false
+    private var currentUrl: String = ""
+    private var resultSent: Boolean = false
+    private val speeds = floatArrayOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f)
+
+    @OptIn(UnstableApi::class)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideSystemBars()
+
+        currentUrl = intent.getStringExtra(EXTRA_URL).orEmpty()
+        val title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
+        val subtitle = intent.getStringExtra(EXTRA_SUBTITLE).orEmpty()
+        val startPosMs = intent.getLongExtra(EXTRA_START_POS_MS, 0L)
+        currentSpeed = intent.getFloatExtra(EXTRA_SPEED, 1.0f).coerceIn(0.75f, 3.0f)
+        fitMode = intent.getStringExtra(EXTRA_FIT_MODE) ?: "contain"
+        val hasPrev = intent.getBooleanExtra(EXTRA_HAS_PREV, false)
+        val hasNext = intent.getBooleanExtra(EXTRA_HAS_NEXT, false)
+
+        if (currentUrl.isBlank()) {
+            finishWithAction("error", "无效的播放地址")
+            return
+        }
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+
+        playerView = PlayerView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            useController = true
+            controllerShowTimeoutMs = 3000
+            setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+            resizeMode = if (fitMode == "cover") {
+                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            } else {
+                AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+            setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
+                topBar.visibility = visibility
+            })
+        }
+        root.addView(
+            playerView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        loadingView = ProgressBar(this).apply {
+            visibility = View.VISIBLE
+        }
+        root.addView(
+            loadingView,
+            FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER)
+        )
+
+        topBar = buildTopBar(title, subtitle, hasPrev, hasNext)
+        root.addView(
+            topBar,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
+        )
+
+        setContentView(root)
+        initPlayer(currentUrl, startPosMs)
+    }
+
+    private fun buildTopBar(
+        title: String,
+        subtitle: String,
+        hasPrev: Boolean,
+        hasNext: Boolean
+    ): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(34), dp(12), dp(10))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.argb(205, 0, 0, 0), Color.TRANSPARENT)
+            )
+        }
+
+        val backBtn = makePillButton("‹ 返回").apply {
+            setOnClickListener { finishWithAction("close") }
+        }
+        bar.addView(backBtn)
+
+        val titleBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), 0, dp(8), 0)
+        }
+        val titleView = TextView(this).apply {
+            text = if (subtitle.isNotBlank()) "$title · $subtitle" else title
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val badgeView = TextView(this).apply {
+            text = "原生硬解 · ExoPlayer"
+            setTextColor(Color.argb(200, 110, 231, 183))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+        }
+        titleBox.addView(titleView)
+        titleBox.addView(badgeView)
+        bar.addView(
+            titleBox,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        if (hasPrev) {
+            bar.addView(makePillButton("上集").apply {
+                setOnClickListener { finishWithAction("prev") }
+            }, spacedParams())
+        }
+        if (hasNext) {
+            bar.addView(makePillButton("下集").apply {
+                setOnClickListener { finishWithAction("next") }
+            }, spacedParams())
+        }
+
+        speedBtn = makePillButton(formatSpeed(currentSpeed)).apply {
+            setOnClickListener { cycleSpeed() }
+        }
+        bar.addView(speedBtn, spacedParams())
+
+        fitBtn = makePillButton(if (fitMode == "cover") "铺满" else "适应").apply {
+            setOnClickListener { toggleFitMode() }
+        }
+        bar.addView(fitBtn, spacedParams())
+
+        val rotateBtn = makePillButton("横屏").apply {
+            setOnClickListener {
+                isLandscape = !isLandscape
+                requestedOrientation = if (isLandscape) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+                text = if (isLandscape) "竖屏" else "横屏"
+            }
+        }
+        bar.addView(rotateBtn, spacedParams())
+
+        return bar
+    }
+
+    private fun makePillButton(label: String): TextView {
+        val bg = GradientDrawable().apply {
+            cornerRadius = dp(8).toFloat()
+            setColor(Color.argb(120, 255, 255, 255))
+        }
+        return TextView(this).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(9), dp(6), dp(9), dp(6))
+            background = bg
+            gravity = Gravity.CENTER
+        }
+    }
+
+    private fun spacedParams(): LinearLayout.LayoutParams {
+        return LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            marginStart = dp(6)
+        }
+    }
+
+    private fun formatSpeed(v: Float): String {
+        return if (v % 1f == 0f) "${v.toInt()}x" else "${v}x"
+    }
+
+    private fun cycleSpeed() {
+        val idx = speeds.indexOfFirst { kotlin.math.abs(it - currentSpeed) < 0.05f }
+        currentSpeed = speeds[(idx + 1) % speeds.size]
+        player?.setPlaybackSpeed(currentSpeed)
+        speedBtn.text = formatSpeed(currentSpeed)
+        Toast.makeText(this, "播放速度 ${formatSpeed(currentSpeed)}", Toast.LENGTH_SHORT).show()
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun toggleFitMode() {
+        fitMode = if (fitMode == "cover") "contain" else "cover"
+        playerView.resizeMode = if (fitMode == "cover") {
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        } else {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        fitBtn.text = if (fitMode == "cover") "铺满" else "适应"
+    }
+
+    private fun initPlayer(url: String, startPosMs: Long) {
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        val exo = ExoPlayer.Builder(this)
+            .setAudioAttributes(audioAttrs, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+
+        exo.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> loadingView.visibility = View.VISIBLE
+                    Player.STATE_READY -> loadingView.visibility = View.GONE
+                    Player.STATE_ENDED -> finishWithAction("ended")
+                    Player.STATE_IDLE -> Unit
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                loadingView.visibility = View.GONE
+                val msg = error.localizedMessage ?: "硬解播放失败 (${error.errorCodeName})"
+                Toast.makeText(this@NativePlayerActivity, msg, Toast.LENGTH_LONG).show()
+                finishWithAction("error", msg)
+            }
+        })
+
+        player = exo
+        playerView.player = exo
+
+        val mediaItem = MediaItem.fromUri(Uri.parse(url))
+        exo.setMediaItem(mediaItem)
+        exo.setPlaybackSpeed(currentSpeed)
+        if (startPosMs > 1000L) {
+            exo.seekTo(startPosMs)
+        }
+        exo.prepare()
+        exo.playWhenReady = true
+    }
+
+    private fun hideSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private fun finishWithAction(action: String, errorMsg: String = "") {
+        if (resultSent) return
+        resultSent = true
+        val posMs = player?.currentPosition ?: 0L
+        val durMs = (player?.duration ?: 0L).coerceAtLeast(0L)
+        val data = Intent().apply {
+            putExtra(EXTRA_ACTION, action)
+            putExtra(EXTRA_POSITION_MS, posMs)
+            putExtra(EXTRA_DURATION_MS, durMs)
+            putExtra(EXTRA_SPEED, currentSpeed)
+            putExtra(EXTRA_FIT_MODE, fitMode)
+            putExtra(EXTRA_ERROR, errorMsg)
+        }
+        setResult(Activity.RESULT_OK, data)
+        finish()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        finishWithAction("close")
+    }
+
+    override fun onPause() {
+        super.onPause()
+        player?.pause()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        player?.release()
+        player = null
+    }
+
+    private fun dp(value: Int): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
+    }
+
+    companion object {
+        const val EXTRA_URL = "url"
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_SUBTITLE = "subtitle"
+        const val EXTRA_START_POS_MS = "start_pos_ms"
+        const val EXTRA_SPEED = "speed"
+        const val EXTRA_FIT_MODE = "fit_mode"
+        const val EXTRA_HAS_PREV = "has_prev"
+        const val EXTRA_HAS_NEXT = "has_next"
+
+        const val EXTRA_ACTION = "result_action"
+        const val EXTRA_POSITION_MS = "result_position_ms"
+        const val EXTRA_DURATION_MS = "result_duration_ms"
+        const val EXTRA_ERROR = "result_error"
+    }
+}
+"""
+
+MAIN_ACTIVITY_TEMPLATE = """package __PACKAGE__
+
+import android.app.Activity
+import android.content.Intent
+import android.os.Bundle
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import org.json.JSONObject
+
+class MainActivity : TauriActivity() {
+
+    @Volatile
+    private var attachedWebView: WebView? = null
+    @Volatile
+    private var lastResultJson: String = ""
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onWebViewCreate(webView: WebView) {
+        super.onWebViewCreate(webView)
+        attachedWebView = webView
+        webView.addJavascriptInterface(NativePlayerBridge(this), "HongguoNativePlayer")
+    }
+
+    fun launchNativePlayer(
+        url: String,
+        title: String,
+        subtitle: String,
+        startPosMs: Long,
+        speed: Float,
+        fitMode: String,
+        hasPrev: Boolean,
+        hasNext: Boolean
+    ) {
+        runOnUiThread {
+            val intent = Intent(this, NativePlayerActivity::class.java).apply {
+                putExtra(NativePlayerActivity.EXTRA_URL, url)
+                putExtra(NativePlayerActivity.EXTRA_TITLE, title)
+                putExtra(NativePlayerActivity.EXTRA_SUBTITLE, subtitle)
+                putExtra(NativePlayerActivity.EXTRA_START_POS_MS, startPosMs)
+                putExtra(NativePlayerActivity.EXTRA_SPEED, speed)
+                putExtra(NativePlayerActivity.EXTRA_FIT_MODE, fitMode)
+                putExtra(NativePlayerActivity.EXTRA_HAS_PREV, hasPrev)
+                putExtra(NativePlayerActivity.EXTRA_HAS_NEXT, hasNext)
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_NATIVE_PLAYER)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_NATIVE_PLAYER) return
+
+        val action = data?.getStringExtra(NativePlayerActivity.EXTRA_ACTION) ?: "close"
+        val posMs = data?.getLongExtra(NativePlayerActivity.EXTRA_POSITION_MS, 0L) ?: 0L
+        val durMs = data?.getLongExtra(NativePlayerActivity.EXTRA_DURATION_MS, 0L) ?: 0L
+        val speed = data?.getFloatExtra(NativePlayerActivity.EXTRA_SPEED, 1.0f) ?: 1.0f
+        val fitMode = data?.getStringExtra(NativePlayerActivity.EXTRA_FIT_MODE) ?: "contain"
+        val err = data?.getStringExtra(NativePlayerActivity.EXTRA_ERROR) ?: ""
+
+        val payload = JSONObject().apply {
+            put("action", action)
+            put("positionSec", posMs / 1000.0)
+            put("durationSec", durMs / 1000.0)
+            put("speed", speed.toDouble())
+            put("fitMode", fitMode)
+            put("error", err)
+        }.toString()
+
+        lastResultJson = payload
+        attachedWebView?.post {
+            val js = "window.__HONGGUO_NATIVE_PLAYER_EVENT__ && window.__HONGGUO_NATIVE_PLAYER_EVENT__($payload);"
+            attachedWebView?.evaluateJavascript(js, null)
+        }
+    }
+
+    private class NativePlayerBridge(private val activity: MainActivity) {
+        @JavascriptInterface
+        fun isAvailable(): Boolean = true
+
+        @JavascriptInterface
+        fun play(
+            url: String,
+            title: String,
+            subtitle: String,
+            startPosMs: Long,
+            speed: Float,
+            fitMode: String,
+            hasPrev: Boolean,
+            hasNext: Boolean
+        ) {
+            activity.launchNativePlayer(url, title, subtitle, startPosMs, speed, fitMode, hasPrev, hasNext)
+        }
+
+        @JavascriptInterface
+        fun getLastResult(): String = activity.lastResultJson
+    }
+
+    companion object {
+        private const val REQ_NATIVE_PLAYER = 42001
+    }
+}
+"""
+
+
+def find_main_activity() -> tuple[pathlib.Path, str]:
+    candidates = list(JAVA_ROOT.rglob("MainActivity.kt"))
+    if not candidates:
+        raise FileNotFoundError(f"未找到 MainActivity.kt（搜索目录：{JAVA_ROOT}）")
+    path = candidates[0]
+    text = path.read_text(encoding="utf-8")
+    m = re.search(r"^\s*package\s+([A-Za-z0-9_.]+)", text, re.MULTILINE)
+    if not m:
+        raise ValueError(f"无法从 {path} 解析 package 名称")
+    return path, m.group(1)
+
+
+def patch_manifest() -> None:
+    if not MANIFEST_PATH.exists():
+        raise FileNotFoundError(f"未找到 {MANIFEST_PATH}")
+    xml = MANIFEST_PATH.read_text(encoding="utf-8")
+
+    if "android:usesCleartextTraffic" not in xml:
+        xml = re.sub(
+            r"<application\b",
+            '<application android:usesCleartextTraffic="true"',
+            xml,
+            count=1,
+        )
+        print("已注入 android:usesCleartextTraffic=true")
+
+    if "NativePlayerActivity" not in xml:
+        activity_xml = (
+            '\n        <activity\n'
+            '            android:name=".NativePlayerActivity"\n'
+            '            android:exported="false"\n'
+            '            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"\n'
+            '            android:theme="@style/Theme.AppCompat.NoActionBar" />\n'
+        )
+        xml = xml.replace("</application>", activity_xml + "    </application>", 1)
+        print("已注册 NativePlayerActivity")
+
+    MANIFEST_PATH.write_text(xml, encoding="utf-8")
+
+
+def patch_gradle() -> None:
+    kts = APP_DIR / "build.gradle.kts"
+    groovy = APP_DIR / "build.gradle"
+    target = kts if kts.exists() else groovy
+    if not target.exists():
+        raise FileNotFoundError(f"未找到 app/build.gradle(.kts)")
+
+    content = target.read_text(encoding="utf-8")
+    if "androidx.media3:media3-exoplayer" in content:
+        print("Media3 依赖已存在，跳过重复注入")
+        return
+
+    if target.suffix == ".kts":
+        deps = (
+            f'\n    implementation("androidx.media3:media3-exoplayer:{MEDIA3_VERSION}")\n'
+            f'    implementation("androidx.media3:media3-ui:{MEDIA3_VERSION}")\n'
+            f'    implementation("androidx.media3:media3-common:{MEDIA3_VERSION}")\n'
+        )
+    else:
+        deps = (
+            f"\n    implementation 'androidx.media3:media3-exoplayer:{MEDIA3_VERSION}'\n"
+            f"    implementation 'androidx.media3:media3-ui:{MEDIA3_VERSION}'\n"
+            f"    implementation 'androidx.media3:media3-common:{MEDIA3_VERSION}'\n"
+        )
+
+    m = re.search(r"dependencies\s*\{", content)
+    if not m:
+        raise ValueError(f"在 {target} 中未找到 dependencies 块")
+    insert_pos = m.end()
+    content = content[:insert_pos] + deps + content[insert_pos:]
+    target.write_text(content, encoding="utf-8")
+    print(f"已向 {target.name} 注入 Media3 {MEDIA3_VERSION} 依赖")
+
+
+def write_kotlin_sources() -> None:
+    main_path, pkg = find_main_activity()
+    native_path = main_path.parent / "NativePlayerActivity.kt"
+    native_path.write_text(
+        NATIVE_PLAYER_ACTIVITY_TEMPLATE.replace("__PACKAGE__", pkg),
+        encoding="utf-8",
+    )
+    main_path.write_text(
+        MAIN_ACTIVITY_TEMPLATE.replace("__PACKAGE__", pkg),
+        encoding="utf-8",
+    )
+    print(f"已写入 {native_path.name} 与更新 {main_path.name}（package={pkg}）")
+
+
+def main() -> int:
+    if not ANDROID_DIR.exists():
+        print(f"错误：未找到 Android 工程目录 {ANDROID_DIR}", file=sys.stderr)
+        return 1
+    patch_manifest()
+    patch_gradle()
+    write_kotlin_sources()
+    print("Android Media3 / ExoPlayer 原生播放层注入完成")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
