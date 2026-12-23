@@ -53,7 +53,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 
@@ -270,13 +272,23 @@ class NativePlayerActivity : AppCompatActivity() {
         fitBtn.text = if (fitMode == "cover") "铺满" else "适应"
     }
 
+    @OptIn(UnstableApi::class)
     private fun initPlayer(url: String, startPosMs: Long) {
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(15_000)
+            .setUserAgent("HongguoAndroidExoPlayer/1.0")
+
+        val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
+
         val exo = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -293,9 +305,13 @@ class NativePlayerActivity : AppCompatActivity() {
 
             override fun onPlayerError(error: PlaybackException) {
                 loadingView.visibility = View.GONE
-                val msg = error.localizedMessage ?: "硬解播放失败 (${error.errorCodeName})"
-                Toast.makeText(this@NativePlayerActivity, msg, Toast.LENGTH_LONG).show()
-                finishWithAction("error", msg)
+                val parsed = Uri.parse(currentUrl)
+                val safeSrc = "${parsed.scheme ?: "?"}://${parsed.authority ?: "?"}${parsed.path ?: ""}"
+                val causeName = error.cause?.javaClass?.simpleName ?: ""
+                val causeMsg = error.cause?.message ?: error.message ?: "unknown"
+                val detail = "[${error.errorCodeName}] $causeName: $causeMsg ($safeSrc)"
+                Toast.makeText(this@NativePlayerActivity, detail, Toast.LENGTH_LONG).show()
+                finishWithAction("error", detail)
             }
         })
 
@@ -501,6 +517,25 @@ def find_main_activity() -> tuple[pathlib.Path, str]:
     return path, m.group(1)
 
 
+NETWORK_SECURITY_CONFIG_XML = """<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">127.0.0.1</domain>
+        <domain includeSubdomains="true">localhost</domain>
+    </domain-config>
+</network-security-config>
+"""
+
+
+def write_network_security_config() -> None:
+    xml_dir = APP_DIR / "src" / "main" / "res" / "xml"
+    xml_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path = xml_dir / "network_security_config.xml"
+    cfg_path.write_text(NETWORK_SECURITY_CONFIG_XML, encoding="utf-8")
+    print(f"已写入 {cfg_path}")
+
+
 def patch_manifest() -> None:
     if not MANIFEST_PATH.exists():
         raise FileNotFoundError(f"未找到 {MANIFEST_PATH}")
@@ -514,6 +549,15 @@ def patch_manifest() -> None:
             count=1,
         )
         print("已注入 android:usesCleartextTraffic=true")
+
+    if "android:networkSecurityConfig" not in xml:
+        xml = re.sub(
+            r"<application\b",
+            '<application android:networkSecurityConfig="@xml/network_security_config"',
+            xml,
+            count=1,
+        )
+        print("已注入 android:networkSecurityConfig")
 
     if "NativePlayerActivity" not in xml:
         activity_xml = (
@@ -581,6 +625,7 @@ def main() -> int:
     if not ANDROID_DIR.exists():
         print(f"错误：未找到 Android 工程目录 {ANDROID_DIR}", file=sys.stderr)
         return 1
+    write_network_security_config()
     patch_manifest()
     patch_gradle()
     write_kotlin_sources()
