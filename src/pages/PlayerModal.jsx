@@ -24,6 +24,8 @@ import {
   Activity,
   Play,
   Pause,
+  Volume2,
+  VolumeX,
   Repeat,
   RotateCcw,
   RotateCw,
@@ -108,6 +110,11 @@ export default function PlayerModal({
   const [minimized, setMinimized] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [curTime, setCurTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [bufferedEnd, setBufferedEnd] = useState(0);
+  const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(false);
   const [autoNext, setAutoNext] = useState(true);
 
   // 右侧栏标签：episodes / info / comments / danmaku
@@ -138,6 +145,8 @@ export default function PlayerModal({
   const epBtnRefs = useRef(new Map());
   const hideControlsTimerRef = useRef(null);
   const hoveringControlsRef = useRef(false);
+  const clickPlayTimerRef = useRef(null);
+  const lastUiTimeRef = useRef(-1);
   const lastSaveRef = useRef(0);
   const pendingSeekRef = useRef(0);
   const pendingSeekTailRef = useRef(false);
@@ -221,42 +230,6 @@ export default function PlayerModal({
   }, [detail?.episodes, currentEp]);
   const hasPrevEp = currentEpIndex > 0;
   const hasNextEp = currentEpIndex >= 0 && detail?.episodes ? currentEpIndex < detail.episodes.length - 1 : false;
-
-  const handlePlayPrevEp = useCallback(() => {
-    if (!detail?.episodes?.length || !currentEp) return;
-    const idx = detail.episodes.findIndex((e) => e.vid === currentEp.vid);
-    if (idx > 0) {
-      const prevEp = detail.episodes[idx - 1];
-      loadEpisode(detail.series_id, prevEp, 0);
-      showToast(`已切换至第 ${prevEp.index} 集`);
-    } else {
-      showToast('已经是第 1 集了');
-    }
-  }, [detail, currentEp, loadEpisode, showToast]);
-
-  const handlePlayNextEp = useCallback(() => {
-    if (!detail?.episodes?.length || !currentEp) return;
-    const idx = detail.episodes.findIndex((e) => e.vid === currentEp.vid);
-    const nextEp = detail.episodes[idx + 1];
-    if (nextEp) {
-      loadEpisode(detail.series_id, nextEp, 0);
-      showToast(`已切换至第 ${nextEp.index} 集`);
-    } else {
-      showToast('已经是最后一集了');
-    }
-  }, [detail, currentEp, loadEpisode, showToast]);
-
-  const togglePlayPause = useCallback(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    if (v.paused) {
-      v.play().catch(() => {});
-      showToast('继续播放');
-    } else {
-      v.pause();
-      showToast('已暂停');
-    }
-  }, [showToast]);
 
   // 切换新剧时自动从迷你小屏恢复大屏播放
   useEffect(() => {
@@ -438,6 +411,7 @@ export default function PlayerModal({
       if (dlPollTimerRef.current) clearInterval(dlPollTimerRef.current);
       if (hevcPollTimerRef.current) clearInterval(hevcPollTimerRef.current);
       if (holdRightTimerRef.current) clearTimeout(holdRightTimerRef.current);
+      if (clickPlayTimerRef.current) clearTimeout(clickPlayTimerRef.current);
     };
   }, []);
 
@@ -485,11 +459,47 @@ export default function PlayerModal({
       setLoadingPlay(false);
     }
 
-    // 零阻塞懒加载本集弹幕与评论
+  // 零阻塞懒加载本集弹幕与评论
     getDanmaku(seriesId, ep.vid)
       .then((res) => setDanmakuList(Array.isArray(res?.items) ? res.items : []))
       .catch(() => setDanmakuList([]));
   }, [runTranscode]);
+
+  const handlePlayPrevEp = useCallback(() => {
+    if (!detail?.episodes?.length || !currentEp) return;
+    const idx = detail.episodes.findIndex((e) => e.vid === currentEp.vid);
+    if (idx > 0) {
+      const prevEp = detail.episodes[idx - 1];
+      loadEpisode(detail.series_id, prevEp, 0);
+      showToast(`已切换至第 ${prevEp.index} 集`);
+    } else {
+      showToast('已经是第 1 集了');
+    }
+  }, [detail, currentEp, loadEpisode, showToast]);
+
+  const handlePlayNextEp = useCallback(() => {
+    if (!detail?.episodes?.length || !currentEp) return;
+    const idx = detail.episodes.findIndex((e) => e.vid === currentEp.vid);
+    const nextEp = detail.episodes[idx + 1];
+    if (nextEp) {
+      loadEpisode(detail.series_id, nextEp, 0);
+      showToast(`已切换至第 ${nextEp.index} 集`);
+    } else {
+      showToast('已经是最后一集了');
+    }
+  }, [detail, currentEp, loadEpisode, showToast]);
+
+  const togglePlayPause = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) {
+      v.play().catch(() => {});
+      showToast('继续播放');
+    } else {
+      v.pause();
+      showToast('已暂停');
+    }
+  }, [showToast]);
 
   useEffect(() => {
     let cancelled = false;
@@ -679,6 +689,13 @@ export default function PlayerModal({
         showToast(`倍速 ${next}x`);
       } else if (e.key.toLowerCase() === 'f') {
         toggleFullscreen();
+      } else if (e.key === 'Enter' && !e.repeat) {
+        const interactive = tag === 'button' || tag === 'a';
+        if (e.altKey || !interactive) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleFullscreen();
+        }
       }
     };
     const onKeyUp = (e) => {
@@ -792,6 +809,15 @@ export default function PlayerModal({
     const video = videoRef.current;
     if (!video || !currentEp || !detail) return;
     const t = video.currentTime || 0;
+    const d = Number.isFinite(video.duration) ? video.duration : 0;
+    if (d > 0 && d !== duration) setDuration(d);
+    if (Math.abs(t - lastUiTimeRef.current) >= 0.25) {
+      lastUiTimeRef.current = t;
+      setCurTime(t);
+    }
+    if (video.buffered?.length > 0) {
+      setBufferedEnd(video.buffered.end(video.buffered.length - 1));
+    }
     const dur = video.duration || 0;
 
     // 75% 进度后台静默预热下一集（提前完成 CENC 512 KiB 探测）
@@ -1047,13 +1073,6 @@ export default function PlayerModal({
                 </button>
               )}
               <button
-                onClick={toggleFullscreen}
-                className="inline-flex h-7 w-7 items-center justify-center rounded bg-white/10 text-white/80 hover:bg-white/20"
-                title="全屏 (F)"
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-              </button>
-              <button
                 onClick={handleDownloadCurrent}
                 disabled={!currentEp}
                 className="inline-flex h-7 w-7 items-center justify-center rounded bg-white/10 text-white/80 hover:bg-white/20 disabled:opacity-40"
@@ -1139,22 +1158,51 @@ export default function PlayerModal({
               ref={videoRef}
               src={playUrl || undefined}
               preload="auto"
-              controls={!cleanScreen && !minimized}
               autoPlay
               loop={loopSingle}
               playsInline
-              onClick={minimized ? () => {
-                togglePlayPause();
-              } : undefined}
-              onDoubleClick={minimized ? () => setMinimized(false) : (e) => {
+              onClick={() => {
+                if (minimized) {
+                  togglePlayPause();
+                  return;
+                }
+                if (isFullscreen && !cleanScreen) revealControls();
+                if (clickPlayTimerRef.current) clearTimeout(clickPlayTimerRef.current);
+                clickPlayTimerRef.current = setTimeout(() => {
+                  clickPlayTimerRef.current = null;
+                  togglePlayPause();
+                }, 210);
+              }}
+              onDoubleClick={(e) => {
                 e.preventDefault();
-                toggleFullscreen();
+                e.stopPropagation();
+                if (clickPlayTimerRef.current) {
+                  clearTimeout(clickPlayTimerRef.current);
+                  clickPlayTimerRef.current = null;
+                }
+                if (minimized) setMinimized(false);
+                else toggleFullscreen();
+              }}
+              onVolumeChange={(e) => {
+                setVolume(e.currentTarget.volume);
+                setMuted(e.currentTarget.muted || e.currentTarget.volume === 0);
+              }}
+              onProgress={(e) => {
+                const v = e.currentTarget;
+                if (v.buffered?.length > 0) {
+                  setBufferedEnd(v.buffered.end(v.buffered.length - 1));
+                }
               }}
               onPlay={() => setIsPlaying(true)}
               onPause={() => setIsPlaying(false)}
               onLoadedMetadata={(e) => {
                 setVideoError('');
-                const dur = e.currentTarget.duration || 0;
+                const dur = Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0;
+                setDuration(dur);
+                setCurTime(e.currentTarget.currentTime || 0);
+                lastUiTimeRef.current = e.currentTarget.currentTime || 0;
+                setVolume(e.currentTarget.volume);
+                setMuted(e.currentTarget.muted || e.currentTarget.volume === 0);
                 if (pendingSeekTailRef.current && dur > 6) {
                   e.currentTarget.currentTime = Math.max(0, dur - 5);
                   pendingSeekTailRef.current = false;
@@ -1181,10 +1229,14 @@ export default function PlayerModal({
                   1: '视频加载已中止',
                   2: '网络中断，视频流读取失败',
                   3: playMeta?.codec === 'hevc'
-                    ? '当前系统无法解码 HEVC 视频，请点击「转码」为 H.264 播放'
-                    : '视频解码失败，请尝试切换集数或转码播放',
+                    ? (IS_MOBILE
+                      ? '当前系统 WebView 无法解码该 HEVC 编码，建议升级 Android System WebView 或使用外部播放器打开'
+                      : '当前系统无法解码 HEVC 视频，请点击「转码」为 H.264 播放')
+                    : '视频解码失败，请尝试切换集数或重试播放',
                   4: playMeta?.codec === 'hevc'
-                    ? '当前设备不支持该 HEVC 片源，请转码为 H.264 后播放'
+                    ? (IS_MOBILE
+                      ? '当前设备系统 WebView 不支持该 HEVC 片源，可复制链接用 VLC / MX Player 等外部播放器打开，或升级 Android System WebView'
+                      : '当前设备不支持该 HEVC 片源，请转码为 H.264 后播放')
                     : '视频格式暂不支持或片源已失效',
                 };
                 setVideoError(msgMap[code] || '视频播放失败，请稍后重试');
@@ -1368,13 +1420,46 @@ export default function PlayerModal({
                     <div className="flex max-w-sm flex-col items-center gap-2.5 rounded-lg border border-red-500/30 bg-zinc-900/95 px-5 py-4 text-center text-red-400">
                       <AlertCircle className="h-6 w-6" />
                       <p className="text-xs leading-relaxed">{videoError}</p>
-                      <button
-                        type="button"
-                        onClick={() => detail && currentEp && loadEpisode(detail.series_id, currentEp, 0)}
-                        className="rounded-md border border-white/15 px-3 py-1 text-[11px] text-white hover:bg-white/10"
-                      >
-                        重试本集
-                      </button>
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => detail && currentEp && loadEpisode(detail.series_id, currentEp, 0)}
+                          className="rounded-md border border-white/15 px-3 py-1.5 text-[11px] text-white hover:bg-white/10"
+                        >
+                          重试本集
+                        </button>
+                        {playUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(playUrl).then(
+                                () => showToast('已复制播放链接，可粘贴至 VLC / MX Player 打开'),
+                                () => showToast('复制失败，请重试')
+                              );
+                            }}
+                            className="rounded-md border border-white/15 bg-white/10 px-3 py-1.5 text-[11px] text-zinc-100 hover:bg-white/20"
+                          >
+                            复制播放链接
+                          </button>
+                        )}
+                        {playUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (IS_MOBILE) {
+                                window.open(playUrl, '_blank', 'noopener,noreferrer');
+                              } else {
+                                openExternalUrl(playUrl).catch(() => {
+                                  window.open(playUrl, '_blank', 'noopener,noreferrer');
+                                });
+                              }
+                            }}
+                            className="rounded-md bg-primary px-3 py-1.5 text-[11px] font-medium text-primary-foreground hover:opacity-90"
+                          >
+                            外部打开
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1481,48 +1566,131 @@ export default function PlayerModal({
                 hoveringControlsRef.current = false;
                 scheduleHideControls();
               }}
-              className={`z-40 flex shrink-0 items-center justify-between gap-2 border-t border-white/10 bg-black/75 px-3 py-1.5 text-[10px] text-white/75 transition-opacity duration-300 sm:px-4 ${
+              className={`z-40 flex shrink-0 flex-col border-t border-white/10 bg-black/80 text-[10px] text-white/80 transition-opacity duration-300 ${
                 isFullscreen ? 'absolute inset-x-0 bottom-0 backdrop-blur-md' : 'relative'
               } ${
                 isFullscreen && !controlsVisible ? 'pointer-events-none opacity-0' : 'pointer-events-auto opacity-100'
               }`}
             >
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  onClick={togglePlayPause}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white hover:bg-white/20 sm:h-6 sm:w-6"
-                  title={isPlaying ? '暂停 (Space)' : '播放 (Space)'}
-                >
-                  {isPlaying ? <Pause className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Play className="h-3.5 w-3.5 fill-current sm:h-3 sm:w-3" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={handlePlayPrevEp}
-                  disabled={!hasPrevEp}
-                  className="inline-flex h-8 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-6 sm:px-1.5 sm:text-[10px]"
-                  title="上一集 (P / [ / Shift+←)"
-                >
-                  <SkipBack className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
-                  <span className="hidden xs:inline sm:inline">上一集</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handlePlayNextEp}
-                  disabled={!hasNextEp}
-                  className="inline-flex h-8 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-6 sm:px-1.5 sm:text-[10px]"
-                  title="下一集 (N / ] / Shift+→)"
-                >
-                  <SkipForward className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
-                  <span className="hidden xs:inline sm:inline">下一集</span>
-                </button>
+              {/* 自定义可点击进度条（替代原生 controls） */}
+              <div
+                className="group relative flex h-3 w-full cursor-pointer items-center px-3 sm:px-4"
+                onClick={(e) => {
+                  const v = videoRef.current;
+                  if (!v || !duration) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+                  const nextTime = ratio * duration;
+                  v.currentTime = nextTime;
+                  lastUiTimeRef.current = nextTime;
+                  setCurTime(nextTime);
+                }}
+              >
+                <div className="relative h-1 w-full overflow-visible rounded-full bg-white/20 transition-all group-hover:h-1.5">
+                  <div
+                    className="absolute inset-y-0 left-0 rounded-full bg-white/30"
+                    style={{ width: `${duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0}%` }}
+                  />
+                  <div
+                    className="absolute inset-y-0 left-0 rounded-full bg-primary"
+                    style={{ width: `${duration > 0 ? Math.min(100, (curTime / duration) * 100) : 0}%` }}
+                  >
+                    <span className="absolute right-0 top-1/2 h-2.5 w-2.5 -translate-y-1/2 translate-x-1/2 rounded-full bg-white opacity-0 shadow transition-opacity group-hover:opacity-100" />
+                  </div>
+                </div>
               </div>
-              <span className="hidden truncate text-white/55 lg:inline">
-                快捷键：空格 暂停 · P/N 或 [/] 上下集 · ←/→ 快退快进 · 长按 → 倍速 · S/D 调速 · H 清屏 · F 全屏
-              </span>
-              <span className="shrink-0 tabular-nums text-white/60">
-                {filteredDanmaku.length > 0 ? `${filteredDanmaku.length} 条弹幕` : '暂无弹幕'}
-              </span>
+
+              <div className="flex items-center justify-between gap-2 px-3 pb-1.5 pt-0.5 sm:px-4">
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={togglePlayPause}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white hover:bg-white/20 sm:h-6 sm:w-6"
+                    title={isPlaying ? '暂停 (Space)' : '播放 (Space)'}
+                  >
+                    {isPlaying ? <Pause className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Play className="h-3.5 w-3.5 fill-current sm:h-3 sm:w-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePlayPrevEp}
+                    disabled={!hasPrevEp}
+                    className="inline-flex h-8 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-6 sm:px-1.5 sm:text-[10px]"
+                    title="上一集 (P / [ / Shift+←)"
+                  >
+                    <SkipBack className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
+                    <span className="hidden sm:inline">上一集</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePlayNextEp}
+                    disabled={!hasNextEp}
+                    className="inline-flex h-8 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-6 sm:px-1.5 sm:text-[10px]"
+                    title="下一集 (N / ] / Shift+→)"
+                  >
+                    <SkipForward className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
+                    <span className="hidden sm:inline">下一集</span>
+                  </button>
+                  <span className="ml-1 shrink-0 tabular-nums text-[10.5px] text-white/75">
+                    {formatClock(curTime)} / {formatClock(duration)}
+                  </span>
+                </div>
+
+                <span className="hidden truncate text-white/45 xl:inline">
+                  空格 暂停 · P/N 或 [/] 上下集 · ←/→ 快退快进 · S/D 调速 · H 清屏 · F/Enter 全屏
+                </span>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="hidden tabular-nums text-white/55 sm:inline">
+                    {filteredDanmaku.length > 0 ? `${filteredDanmaku.length} 条弹幕` : '暂无弹幕'}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const v = videoRef.current;
+                        if (!v) return;
+                        if (v.muted || v.volume === 0) {
+                          v.muted = false;
+                          if (v.volume === 0) v.volume = 0.8;
+                        } else {
+                          v.muted = true;
+                        }
+                      }}
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 sm:h-6 sm:w-6"
+                      title={muted ? '取消静音' : '静音'}
+                    >
+                      {muted ? <VolumeX className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Volume2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
+                    </button>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.05"
+                      value={muted ? 0 : volume}
+                      onChange={(e) => {
+                        const v = videoRef.current;
+                        const val = Number(e.target.value);
+                        if (v) {
+                          v.volume = val;
+                          v.muted = val === 0;
+                        }
+                        setVolume(val);
+                        setMuted(val === 0);
+                      }}
+                      className="hidden h-1 w-16 cursor-pointer appearance-none rounded-full bg-white/25 accent-primary sm:block"
+                      title={`音量 ${Math.round((muted ? 0 : volume) * 100)}%`}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={toggleFullscreen}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 sm:h-6 sm:w-6"
+                    title={isFullscreen ? '退出全屏 (F / 双击)' : '全屏 (F / 双击)'}
+                  >
+                    {isFullscreen ? <Minimize2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Maximize2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </div>

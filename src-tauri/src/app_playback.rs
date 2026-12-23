@@ -1220,6 +1220,17 @@ async fn extract_play_from_outer(outer: &Value, vid: &str, pref: &QualityPref, v
         if let Some(u) = replace_query_params(&fb_url, &[("codec_type", "0"), ("force_codec", "h264")]) {
             candidates.push(u);
         }
+        if let Some(u) = replace_query_params(
+            &fb_url,
+            &[
+                ("codec_type", "0"),
+                ("force_codec", "h264"),
+                ("device_level", "0"),
+                ("use_os_player", "1"),
+            ],
+        ) {
+            candidates.push(u);
+        }
         if let Some(u) = replace_query_params(&fb_url, &[("codec_type", "1")]) {
             candidates.push(u);
         }
