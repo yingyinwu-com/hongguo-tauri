@@ -26,6 +26,7 @@ MEDIA3_VERSION = "1.5.1"
 NATIVE_PLAYER_ACTIVITY_TEMPLATE = """package __PACKAGE__
 
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
@@ -35,7 +36,9 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -52,11 +55,13 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -81,6 +86,8 @@ class NativePlayerActivity : AppCompatActivity() {
     private var hasNext: Boolean = false
     private var currentUrl: String = ""
     private var resultSent: Boolean = false
+    private var videoWidth: Int = 16
+    private var videoHeight: Int = 9
     private val speeds = floatArrayOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f)
 
     private fun detectAndroidTv(): Boolean {
@@ -235,6 +242,14 @@ class NativePlayerActivity : AppCompatActivity() {
         bar.addView(fitBtn, spacedParams())
 
         if (!isTvDevice) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+            ) {
+                val pipBtn = makePillButton("小窗").apply {
+                    setOnClickListener { enterPipIfSupported() }
+                }
+                bar.addView(pipBtn, spacedParams())
+            }
             val rotateBtn = makePillButton("横屏").apply {
                 setOnClickListener {
                     isLandscape = !isLandscape
@@ -321,6 +336,13 @@ class NativePlayerActivity : AppCompatActivity() {
             .build()
 
         exo.addListener(object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoWidth = videoSize.width
+                    videoHeight = videoSize.height
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
                     Player.STATE_BUFFERING -> loadingView.visibility = View.VISIBLE
@@ -356,11 +378,79 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private fun enterPipIfSupported(): Boolean {
+        if (isTvDevice) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        val exo = player ?: return false
+        if (!exo.isPlaying && exo.playbackState == Player.STATE_ENDED) return false
+        return try {
+            val rawRatio = if (videoWidth > 0 && videoHeight > 0) {
+                videoWidth.toFloat() / videoHeight.toFloat()
+            } else {
+                16f / 9f
+            }
+            // Android PiP 允许的宽高比区间为 [1/2.39, 2.39]
+            val clamped = rawRatio.coerceIn(0.45f, 2.35f)
+            val num = (clamped * 1000).toInt().coerceAtLeast(1)
+            val builder = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(num, 1000))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.setAutoEnterEnabled(true)
+            }
+            enterPictureInPictureMode(builder.build())
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode)) {
+            hideSystemBars()
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // 平板/手机返回桌面或切换其他 App 时自动进入画中画小窗，互不干扰
+        if (!isTvDevice && player?.isPlaying == true) {
+            enterPipIfSupported()
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            topBar.visibility = View.GONE
+            playerView.useController = false
+        } else {
+            playerView.useController = true
+            topBar.visibility = View.VISIBLE
+            hideSystemBars()
+            if (lifecycle.currentState == Lifecycle.State.CREATED) {
+                // 用户直接关闭了画中画悬浮窗，释放播放资源
+                finishWithAction("close")
+            }
+        }
     }
 
     private fun finishWithAction(action: String, errorMsg: String = "") {
@@ -477,9 +567,29 @@ class NativePlayerActivity : AppCompatActivity() {
         finishWithAction("close")
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode)) {
+            hideSystemBars()
+        }
+    }
+
     override fun onPause() {
         super.onPause()
-        player?.pause()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode
+        // 画中画或分屏多窗口模式下返回桌面/切其他 App 时保持继续播放，互不干扰
+        val inMultiWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode
+        if (!inPip && !inMultiWindow) {
+            player?.pause()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode
+        if (!inPip && isFinishing) {
+            player?.pause()
+        }
     }
 
     override fun onDestroy() {
@@ -515,10 +625,138 @@ class NativePlayerActivity : AppCompatActivity() {
 }
 """
 
+DLNA_CAST_SERVICE_TEMPLATE = """package __PACKAGE__
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+
+class DlnaCastService : Service() {
+
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            releaseWakeLock()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "红果短剧" }
+        val deviceName = intent?.getStringExtra(EXTRA_DEVICE_NAME).orEmpty().ifBlank { "DLNA 电视" }
+
+        ensureNotificationChannel()
+        val notification = buildNotification(title, deviceName)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        acquireWakeLock()
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    private fun acquireWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hongguo:dlna_cast").apply {
+                setReferenceCounted(false)
+                acquire(4 * 60 * 60 * 1000L)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        } catch (_: Throwable) {
+        } finally {
+            wakeLock = null
+        }
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (nm.getNotificationChannel(CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "DLNA 投屏保活",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "投屏期间保持局域网解密代理在后台运行，返回桌面互不干扰"
+            setSound(null, null)
+            enableVibration(false)
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(title: String, deviceName: String): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+        val openPending = PendingIntent.getActivity(this, 0, openIntent, piFlags)
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("正在投屏至 $deviceName")
+            .setContentText("$title · 返回桌面打开其他 App 互不干扰")
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(openPending)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
+    companion object {
+        const val ACTION_STOP = "com.hongguo.dlna.STOP"
+        const val EXTRA_TITLE = "extra_title"
+        const val EXTRA_DEVICE_NAME = "extra_device_name"
+        private const val CHANNEL_ID = "hongguo_dlna_cast"
+        private const val NOTIFICATION_ID = 42088
+    }
+}
+"""
+
 MAIN_ACTIVITY_TEMPLATE = """package __PACKAGE__
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -530,9 +768,15 @@ class MainActivity : TauriActivity() {
     private var attachedWebView: WebView? = null
     @Volatile
     private var lastResultJson: String = ""
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+    }
+
+    override fun onDestroy() {
+        releaseMulticastLock()
+        super.onDestroy()
     }
 
     override fun onWebViewCreate(webView: WebView) {
@@ -604,6 +848,58 @@ class MainActivity : TauriActivity() {
         return isTvMode || hasLeanback
     }
 
+    fun acquireMulticastLock() {
+        try {
+            if (multicastLock?.isHeld == true) return
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            multicastLock = wm.createMulticastLock("hongguo_dlna_ssdp").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun releaseMulticastLock() {
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        } catch (_: Throwable) {
+        } finally {
+            multicastLock = null
+        }
+    }
+
+    fun startCastKeepAlive(title: String, deviceName: String) {
+        runOnUiThread {
+            try {
+                val intent = Intent(this, DlnaCastService::class.java).apply {
+                    putExtra(DlnaCastService.EXTRA_TITLE, title)
+                    putExtra(DlnaCastService.EXTRA_DEVICE_NAME, deviceName)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(intent)
+                } else {
+                    startService(intent)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun stopCastKeepAlive() {
+        runOnUiThread {
+            try {
+                val intent = Intent(this, DlnaCastService::class.java).apply {
+                    action = DlnaCastService.ACTION_STOP
+                }
+                startService(intent)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
@@ -661,6 +957,26 @@ class MainActivity : TauriActivity() {
 
         @JavascriptInterface
         fun getLastResult(): String = activity.lastResultJson
+
+        @JavascriptInterface
+        fun acquireMulticastLock() {
+            activity.acquireMulticastLock()
+        }
+
+        @JavascriptInterface
+        fun releaseMulticastLock() {
+            activity.releaseMulticastLock()
+        }
+
+        @JavascriptInterface
+        fun startCastKeepAlive(title: String, deviceName: String) {
+            activity.startCastKeepAlive(title, deviceName)
+        }
+
+        @JavascriptInterface
+        fun stopCastKeepAlive() {
+            activity.stopCastKeepAlive()
+        }
     }
 
     companion object {
@@ -714,6 +1030,20 @@ def patch_manifest() -> None:
         xml = re.sub(r"(<application\b)", uses_features + r"    \1", xml, count=1)
         print("已注入 leanback / touchscreen 非强制特性声明")
 
+    dlna_perms = [
+        "android.permission.ACCESS_WIFI_STATE",
+        "android.permission.CHANGE_WIFI_MULTICAST_STATE",
+        "android.permission.WAKE_LOCK",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.POST_NOTIFICATIONS",
+    ]
+    missing_perms = [p for p in dlna_perms if p not in xml]
+    if missing_perms:
+        perm_block = "\n" + "\n".join(f'    <uses-permission android:name="{p}" />' for p in missing_perms) + "\n"
+        xml = re.sub(r"(<application\b)", perm_block + r"    \1", xml, count=1)
+        print(f"已注入 {len(missing_perms)} 项 DLNA/前台保活权限")
+
     if "android:usesCleartextTraffic" not in xml:
         xml = re.sub(
             r"<application\b",
@@ -762,11 +1092,23 @@ def patch_manifest() -> None:
             '\n        <activity\n'
             '            android:name=".NativePlayerActivity"\n'
             '            android:exported="false"\n'
-            '            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"\n'
+            '            android:resizeableActivity="true"\n'
+            '            android:supportsPictureInPicture="true"\n'
+            '            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode"\n'
             '            android:theme="@style/Theme.AppCompat.NoActionBar" />\n'
         )
         xml = xml.replace("</application>", activity_xml + "    </application>", 1)
         print("已注册 NativePlayerActivity")
+
+    if "DlnaCastService" not in xml:
+        service_xml = (
+            '\n        <service\n'
+            '            android:name=".DlnaCastService"\n'
+            '            android:exported="false"\n'
+            '            android:foregroundServiceType="mediaPlayback" />\n'
+        )
+        xml = xml.replace("</application>", service_xml + "    </application>", 1)
+        print("已注册 DlnaCastService")
 
     MANIFEST_PATH.write_text(xml, encoding="utf-8")
 
@@ -808,15 +1150,20 @@ def patch_gradle() -> None:
 def write_kotlin_sources() -> None:
     main_path, pkg = find_main_activity()
     native_path = main_path.parent / "NativePlayerActivity.kt"
+    dlna_svc_path = main_path.parent / "DlnaCastService.kt"
     native_path.write_text(
         NATIVE_PLAYER_ACTIVITY_TEMPLATE.replace("__PACKAGE__", pkg),
+        encoding="utf-8",
+    )
+    dlna_svc_path.write_text(
+        DLNA_CAST_SERVICE_TEMPLATE.replace("__PACKAGE__", pkg),
         encoding="utf-8",
     )
     main_path.write_text(
         MAIN_ACTIVITY_TEMPLATE.replace("__PACKAGE__", pkg),
         encoding="utf-8",
     )
-    print(f"已写入 {native_path.name} 与更新 {main_path.name}（package={pkg}）")
+    print(f"已写入 {native_path.name}、{dlna_svc_path.name} 与更新 {main_path.name}（package={pkg}）")
 
 
 def main() -> int:

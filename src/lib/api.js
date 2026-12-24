@@ -419,3 +419,35 @@ export function getNewReleases({ date = '', kind = 'all' } = {}) {
     items: [],
   });
 }
+
+export function dlnaDiscover() {
+  if (isTauri()) return tauriInvoke('dlna_discover', {}, 8000);
+  return Promise.reject(new Error('DLNA 投屏仅支持桌面端与移动客户端'));
+}
+
+export function dlnaCast({ controlUrl, deviceHost, deviceName, mediaUrl, title, seekSec = 0 }) {
+  if (isTauri()) {
+    return tauriInvoke(
+      'dlna_cast',
+      { controlUrl, deviceHost, deviceName, mediaUrl, title, seekSec: Number(seekSec) || 0 },
+      12000
+    );
+  }
+  return Promise.reject(new Error('DLNA 投屏仅支持桌面端与移动客户端'));
+}
+
+export function dlnaControl({ controlUrl, action, value = null }) {
+  if (isTauri()) {
+    return tauriInvoke(
+      'dlna_control',
+      { controlUrl, action, value: value === null || value === undefined ? null : Number(value) },
+      8000
+    );
+  }
+  return Promise.reject(new Error('DLNA 投屏仅支持桌面端与移动客户端'));
+}
+
+export function dlnaStatus(controlUrl) {
+  if (isTauri()) return tauriInvoke('dlna_status', { controlUrl }, 5000);
+  return Promise.resolve({ transport_state: 'UNKNOWN', position_sec: 0, duration_sec: 0 });
+}

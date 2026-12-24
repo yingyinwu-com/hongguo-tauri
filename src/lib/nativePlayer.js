@@ -111,3 +111,27 @@ export function subscribeNativePlayerEvent(handler) {
     listeners.delete(handler);
   };
 }
+
+export function acquireAndroidMulticastLock() {
+  try {
+    window.HongguoNativePlayer?.acquireMulticastLock?.();
+  } catch {}
+}
+
+export function releaseAndroidMulticastLock() {
+  try {
+    window.HongguoNativePlayer?.releaseMulticastLock?.();
+  } catch {}
+}
+
+export function startAndroidCastKeepAlive(title = '', deviceName = '') {
+  try {
+    window.HongguoNativePlayer?.startCastKeepAlive?.(String(title || ''), String(deviceName || ''));
+  } catch {}
+}
+
+export function stopAndroidCastKeepAlive() {
+  try {
+    window.HongguoNativePlayer?.stopCastKeepAlive?.();
+  } catch {}
+}

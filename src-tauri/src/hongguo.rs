@@ -869,5 +869,5 @@ pub async fn fetch_play_url(series_id: &str, vid: &str) -> Result<PlayUrlRespons
         }
     }
 
-    Err("该集暂未在网页端开放明文播放直链（后续阶段可接入 App 端签名取源兜底）".to_string())
+    Err("网页端暂未提供该集明文播放直链".to_string())
 }

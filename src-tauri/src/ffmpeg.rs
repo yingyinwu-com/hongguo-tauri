@@ -1434,7 +1434,7 @@ fn parse_byte_range(range_header: Option<&str>, total: u64) -> (u64, u64, bool) 
 }
 
 async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, BufReader};
 
     let mut reader = BufReader::new(&mut stream);
     let mut request_line = String::new();
@@ -1463,6 +1463,26 @@ async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Res
         }
     }
 
+    let (route_path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+    serve_stream_route(&mut stream, &method, route_path, query, range_header.as_deref(), false).await
+}
+
+pub(crate) async fn serve_stream_route(
+    stream: &mut tokio::net::TcpStream,
+    method: &str,
+    route_path: &str,
+    query: &str,
+    range_header: Option<&str>,
+    dlna_headers: bool,
+) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+    let dlna_extra = if dlna_headers {
+        "transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n"
+    } else {
+        ""
+    };
+
     if method == "OPTIONS" {
         stream
             .write_all(b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range\r\nConnection: close\r\n\r\n")
@@ -1475,8 +1495,6 @@ async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Res
             .await?;
         return Ok(());
     }
-
-    let (route_path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
 
     if route_path == "/health" {
         stream
@@ -1512,15 +1530,15 @@ async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Res
                 .await?;
             return Ok(());
         }
-        let (start, end, is_partial) = parse_byte_range(range_header.as_deref(), total);
+        let (start, end, is_partial) = parse_byte_range(range_header, total);
         let content_len = end - start + 1;
         let headers = if is_partial {
             format!(
-                "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {content_len}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {content_len}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n{dlna_extra}Connection: close\r\n\r\n"
             )
         } else {
             format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n{dlna_extra}Connection: close\r\n\r\n"
             )
         };
         stream.write_all(headers.as_bytes()).await?;
@@ -1680,7 +1698,7 @@ async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Res
             .header("User-Agent", &ua)
             .header("Accept-Encoding", "identity")
             .header("Referer", &referer);
-        if let Some(ref rh) = range_header {
+        if let Some(rh) = range_header {
             req_builder = req_builder.header("Range", rh);
         }
         let mut resp = match req_builder.send().await {
@@ -1725,7 +1743,7 @@ async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Res
             .and_then(|v| v.to_str().ok())
             .map(|s| s.to_string());
         let mut hdr = format!(
-            "HTTP/1.1 {} {reason}\r\nContent-Type: {content_type}\r\nAccept-Ranges: {accept_ranges}\r\nAccess-Control-Allow-Origin: *\r\n",
+            "HTTP/1.1 {} {reason}\r\nContent-Type: {content_type}\r\nAccept-Ranges: {accept_ranges}\r\nAccess-Control-Allow-Origin: *\r\n{dlna_extra}",
             status.as_u16()
         );
         if let Some(cl) = cl_val {
@@ -1843,15 +1861,15 @@ async fn handle_stream_client(mut stream: tokio::net::TcpStream) -> std::io::Res
         return Ok(());
     }
 
-    let (start, end, is_partial) = parse_byte_range(range_header.as_deref(), total);
+    let (start, end, is_partial) = parse_byte_range(range_header, total);
     let content_len = end - start + 1;
     let headers = if is_partial {
         format!(
-            "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {content_len}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {content_len}\r\nAccess-Control-Allow-Origin: *\r\n{dlna_extra}Connection: close\r\n\r\n"
         )
     } else {
         format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nAccess-Control-Allow-Origin: *\r\n{dlna_extra}Connection: close\r\n\r\n"
         )
     };
     stream.write_all(headers.as_bytes()).await?;

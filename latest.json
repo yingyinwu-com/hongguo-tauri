@@ -1,13 +1,13 @@
 {
-  "version": "1.0.7",
-  "published_at": "2026-12-24T01:39:00+08:00",
-  "notes": "1. 修复安卓二次播放卡死：为加密流首轮探测拆分独立短超时客户端（10s），直链获取增加 20s 硬超时与前端只读接口 15s 超时，杜绝第二次点播或返回列表后无限转圈无响应。\n2. 修复安卓页面放大与返回恢复：锁定 WebView 缩放与系统字体倍率（100%），从原生全屏播放器返回时立即同步释放解码器与视频连接，并恢复 WebView 渲染、定时器与视口布局。\n3. 修复 Windows 标题豆腐块 □：移除不适用的 font-feature-settings 并调整中文字体栈顺序，消除部分标题出现缺字框与文字横纹撕裂。\n4. 构建与文档完善：支持按需仅构建安卓测试包（避免被 iOS runner 排队拖红）；README 全部替换为最新 15 张实机截图（含浅色/深色/墨水三套主题与 TV 模式）。",
-  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v1.0.7",
-  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.7/hongguo_1.0.7_win-x64.exe",
+  "version": "1.0.8",
+  "published_at": "2026-12-25T06:35:00+08:00",
+  "notes": "1. 修复播放出错与拉取直链变慢：新增纯 Rust Android V5 播放签名模块（x-medusa / x-helios / x-khronos），升级并发竞速与首选路线记忆，真网单集取链缩短至 370–840ms。\n2. 内置轻量 DLNA / UPnP 投屏协议栈：支持局域网电视/盒子 SSDP 自动发现、加密片源/本地文件/远程直链一键投屏、SOAP 播放控制（播放/暂停/快进退/上下集/进度同步/播完自动连播下一集）。\n3. Android 全屏防失焦与平板后台独立运行：完善全面屏刘海适配与失焦重隐系统栏；支持返回桌面自动画中画（PiP）小窗、手动小窗按钮与 DLNA 前台保活服务（MulticastLock + WakeLock），返回桌面打开其他 App 互不干扰。\n4. 文档与声明完善：补充隐私声明、GPL-3.0 开源规则及开源项目致谢。",
+  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v1.0.8",
+  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.8/hongguo_1.0.8_win-x64.exe",
   "windows_mirrors": [
-    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.7/hongguo_1.0.7_win-x64.exe",
-    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.7/hongguo_1.0.7_win-x64.exe",
-    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.7/hongguo_1.0.7_win-x64.exe"
+    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.8/hongguo_1.0.8_win-x64.exe",
+    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.8/hongguo_1.0.8_win-x64.exe",
+    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.8/hongguo_1.0.8_win-x64.exe"
   ],
   "windows_sha256": ""
 }

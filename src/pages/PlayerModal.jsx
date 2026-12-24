@@ -33,12 +33,16 @@ import {
   EyeOff,
   BookOpen,
   Wrench,
+  Cast,
 } from 'lucide-react';
 import ContextMenu from '../components/ContextMenu.jsx';
 import Select from '../components/Select.jsx';
+import DlnaCastModal from '../components/DlnaCastModal.jsx';
 import {
   isNativePlayerAvailable,
   openNativePlayer,
+  startAndroidCastKeepAlive,
+  stopAndroidCastKeepAlive,
   subscribeNativePlayerEvent,
 } from '../lib/nativePlayer';
 import {
@@ -52,6 +56,9 @@ import {
 import {
   addDownloads,
   browseCatalog,
+  dlnaCast,
+  dlnaControl,
+  dlnaStatus,
   downloadFfmpeg,
   getAppSettings,
   getComments,
@@ -160,6 +167,16 @@ export default function PlayerModal({
   const [enhanceStrength, setEnhanceStrength] = useState(() => Number(getPrefs().videoEnhanceStrength) || 0.6);
   const [webglFallback, setWebglFallback] = useState(false);
   const [autoNextDrama, setAutoNextDrama] = useState(null); // { target, label, seconds }
+  const [castModalOpen, setCastModalOpen] = useState(false);
+  const [castBusy, setCastBusy] = useState(false);
+  const [castSession, setCastSession] = useState(null);
+  const castSessionRef = useRef(null);
+  const lastCastStateRef = useRef('');
+  const lastCastVidRef = useRef('');
+
+  useEffect(() => {
+    castSessionRef.current = castSession;
+  }, [castSession]);
 
   const videoRef = useRef(null);
   const stageRef = useRef(null);
@@ -583,6 +600,168 @@ export default function PlayerModal({
       showToast('已经是第 1 集了');
     }
   }, [detail, currentEp, loadEpisode, showToast]);
+
+  const handleCastToDevice = useCallback(async (device, overrideUrl = '', overrideEp = null, overrideSeek = null) => {
+    const targetUrl = overrideUrl || playUrl;
+    const epObj = overrideEp || currentEp;
+    const dTitle = detail?.series_title || drama.series_title || '红果短剧';
+    if (!device || !targetUrl) {
+      showToast('请先等待本集直链就绪后再投屏');
+      return;
+    }
+    const seekSec = overrideSeek !== null ? overrideSeek : (videoRef.current?.currentTime || curTime || 0);
+    const fullTitle = epObj ? `${dTitle} · 第 ${epObj.index} 集` : dTitle;
+    setCastBusy(true);
+    try {
+      const res = await dlnaCast({
+        controlUrl: device.av_transport_control_url,
+        deviceHost: device.host || '',
+        deviceName: device.friendly_name || 'DLNA 电视',
+        mediaUrl: targetUrl,
+        title: fullTitle,
+        seekSec,
+      });
+      if (videoRef.current && !videoRef.current.paused) {
+        videoRef.current.pause();
+      }
+      lastCastVidRef.current = epObj?.vid || '';
+      lastCastStateRef.current = 'PLAYING';
+      setCastSession({
+        controlUrl: res.control_url || device.av_transport_control_url,
+        deviceHost: device.host || '',
+        deviceName: res.device_name || device.friendly_name || 'DLNA 电视',
+        udn: device.udn || '',
+        vid: epObj?.vid || '',
+        transportState: 'PLAYING',
+        positionSec: seekSec,
+        durationSec: duration || 0,
+      });
+      startAndroidCastKeepAlive(fullTitle, res.device_name || device.friendly_name || 'DLNA 电视');
+      showToast(`已投屏至 ${res.device_name || device.friendly_name}`);
+    } catch (err) {
+      showToast(`投屏失败：${String(err?.message || err)}`);
+    } finally {
+      setCastBusy(false);
+    }
+  }, [playUrl, currentEp, detail?.series_title, drama.series_title, curTime, duration, showToast]);
+
+  const handleCastControl = useCallback(async (action, value = null) => {
+    const cs = castSessionRef.current;
+    if (!cs?.controlUrl) return;
+    setCastBusy(true);
+    try {
+      await dlnaControl({ controlUrl: cs.controlUrl, action, value });
+      setCastSession((prev) => {
+        if (!prev) return prev;
+        if (action === 'play') return { ...prev, transportState: 'PLAYING' };
+        if (action === 'pause') return { ...prev, transportState: 'PAUSED_PLAYBACK' };
+        if (action === 'seek' && value !== null) return { ...prev, positionSec: Number(value) || 0 };
+        return prev;
+      });
+    } catch (err) {
+      showToast(`投屏控制失败：${String(err?.message || err)}`);
+    } finally {
+      setCastBusy(false);
+    }
+  }, [showToast]);
+
+  const handleStopCast = useCallback(async () => {
+    const cs = castSessionRef.current;
+    if (cs?.controlUrl) {
+      try {
+        await dlnaControl({ controlUrl: cs.controlUrl, action: 'stop' });
+      } catch {}
+    }
+    setCastSession(null);
+    lastCastVidRef.current = '';
+    lastCastStateRef.current = '';
+    stopAndroidCastKeepAlive();
+    showToast('已退出投屏');
+  }, [showToast]);
+
+  // 投屏中切换集数：待新集直链就绪后自动推送至已连接电视并更新保活通知
+  useEffect(() => {
+    if (!castSession?.controlUrl || !playUrl || !currentEp?.vid) return;
+    if (lastCastVidRef.current === currentEp.vid) return;
+    if (videoRef.current && !videoRef.current.paused) {
+      videoRef.current.pause();
+    }
+    handleCastToDevice(
+      {
+        av_transport_control_url: castSession.controlUrl,
+        host: castSession.deviceHost,
+        friendly_name: castSession.deviceName,
+        udn: castSession.udn,
+      },
+      playUrl,
+      currentEp,
+      0
+    );
+  }, [castSession, playUrl, currentEp, handleCastToDevice]);
+
+  // 投屏中每 2.5s 轮询电视状态：同步进度、保存历史并在自然播完后自动连播下一集
+  useEffect(() => {
+    const ctrlUrl = castSession?.controlUrl;
+    if (!ctrlUrl) return undefined;
+    let disposed = false;
+    const timer = setInterval(async () => {
+      if (disposed) return;
+      try {
+        const st = await dlnaStatus(ctrlUrl);
+        if (disposed || !st) return;
+        const nextState = String(st.transport_state || '').toUpperCase();
+        const pos = Number(st.position_sec) || 0;
+        const dur = Number(st.duration_sec) || 0;
+        const prevState = lastCastStateRef.current;
+        lastCastStateRef.current = nextState;
+
+        setCastSession((prev) =>
+          prev && prev.controlUrl === ctrlUrl
+            ? {
+                ...prev,
+                transportState: nextState || prev.transportState,
+                positionSec: pos,
+                durationSec: dur > 0 ? dur : prev.durationSec,
+              }
+            : prev
+        );
+
+        if (detail && currentEp && pos > 0) {
+          saveWatchProgress({
+            series_id: detail.series_id,
+            series_title: detail.series_title,
+            cover: detail.cover || drama.cover || '',
+            episode_count: detail.episode_count || detail.episodes?.length || 0,
+            episode_index: currentEp.index,
+            vid: currentEp.vid,
+            position: Math.floor(pos),
+            source: drama.source || undefined,
+          });
+        }
+
+        if (
+          prevState === 'PLAYING' &&
+          nextState === 'STOPPED' &&
+          dur > 10 &&
+          pos >= dur - 6 &&
+          autoNext &&
+          detail?.episodes?.length &&
+          currentEp
+        ) {
+          const idx = detail.episodes.findIndex((e) => e.vid === currentEp.vid);
+          if (idx >= 0 && idx < detail.episodes.length - 1) {
+            const nextEp = detail.episodes[idx + 1];
+            showToast(`电视播完，自动连播第 ${nextEp.index} 集`);
+            loadEpisode(detail.series_id, nextEp, 0);
+          }
+        }
+      } catch {}
+    }, 2500);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
+  }, [castSession?.controlUrl, detail, currentEp, drama.cover, drama.source, autoNext, loadEpisode, showToast]);
 
   const handlePlayNextEp = useCallback(() => {
     if (!detail?.episodes?.length || !currentEp) return;
@@ -1361,6 +1540,15 @@ export default function PlayerModal({
                 <span className="hidden sm:inline">{fitMode === 'cover' ? '铺满' : '适应'}</span>
               </button>
               <button
+                onClick={() => setCastModalOpen(true)}
+                className={`inline-flex h-7 w-7 items-center justify-center rounded transition-colors ${
+                  castSession ? 'bg-emerald-500/30 text-emerald-300' : 'bg-white/10 text-white/80 hover:bg-white/20'
+                }`}
+                title={castSession ? `正在投屏至 ${castSession.deviceName}` : 'DLNA 投屏到电视'}
+              >
+                <Cast className="h-3.5 w-3.5" />
+              </button>
+              <button
                 onClick={togglePiP}
                 className="inline-flex h-7 w-7 items-center justify-center rounded bg-white/10 text-white/80 hover:bg-white/20"
                 title="画中画"
@@ -1444,6 +1632,52 @@ export default function PlayerModal({
           {toast && !tempSpeed && !autoNextDrama && (
             <div className="pointer-events-none absolute left-1/2 top-14 z-30 -translate-x-1/2 rounded-full border border-white/10 bg-zinc-900/90 px-4 py-1.5 text-xs text-white shadow-lg">
               {toast}
+            </div>
+          )}
+
+          {castSession && !minimized && (
+            <div className="absolute inset-x-3 top-14 z-30 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-zinc-950/90 px-3 py-2 text-xs text-white shadow-xl backdrop-blur-md">
+              <div className="flex min-w-0 items-center gap-2">
+                <Cast className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                <span className="truncate font-medium text-emerald-200">
+                  正在投屏至 {castSession.deviceName}
+                </span>
+                <span className="hidden text-[11px] tabular-nums text-white/60 sm:inline">
+                  {formatClock(castSession.positionSec)} / {castSession.durationSec > 0 ? formatClock(castSession.durationSec) : '--:--'}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={castBusy}
+                  onClick={() => handleCastControl(String(castSession.transportState || '').toUpperCase() === 'PLAYING' ? 'pause' : 'play')}
+                  className="inline-flex h-6 items-center gap-1 rounded bg-emerald-500/25 px-2 text-[11px] text-emerald-200 hover:bg-emerald-500/40"
+                >
+                  {String(castSession.transportState || '').toUpperCase() === 'PLAYING' ? '暂停' : '播放'}
+                </button>
+                <button
+                  type="button"
+                  disabled={castBusy}
+                  onClick={handlePlayNextEp}
+                  className="inline-flex h-6 items-center rounded bg-white/10 px-2 text-[11px] text-white/85 hover:bg-white/20"
+                >
+                  下集
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCastModalOpen(true)}
+                  className="inline-flex h-6 items-center rounded bg-white/10 px-2 text-[11px] text-white/85 hover:bg-white/20"
+                >
+                  遥控
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStopCast}
+                  className="inline-flex h-6 items-center rounded bg-red-500/20 px-2 text-[11px] text-red-200 hover:bg-red-500/35"
+                >
+                  退出
+                </button>
+              </div>
             </div>
           )}
 
@@ -2589,6 +2823,23 @@ export default function PlayerModal({
         </aside>
         )}
       </div>
+
+      <DlnaCastModal
+        open={castModalOpen}
+        onClose={() => setCastModalOpen(false)}
+        title={detail?.series_title || drama.series_title}
+        episodeIndex={currentEp?.index}
+        hasPrev={Boolean(detail?.episodes?.length && currentEp && detail.episodes.findIndex((e) => e.vid === currentEp.vid) > 0)}
+        hasNext={Boolean(detail?.episodes?.length && currentEp && detail.episodes.findIndex((e) => e.vid === currentEp.vid) < detail.episodes.length - 1)}
+        canCast={Boolean(playUrl)}
+        castSession={castSession}
+        castBusy={castBusy}
+        onSelectDevice={(dev) => handleCastToDevice(dev)}
+        onControl={handleCastControl}
+        onPrevEp={handlePlayPrevEp}
+        onNextEp={handlePlayNextEp}
+        onStopCast={handleStopCast}
+      />
     </div>
   );
 }

@@ -6,11 +6,13 @@ mod app_search;
 mod cenc_stream;
 mod community;
 mod diagnostics;
+mod dlna;
 mod ffmpeg;
 mod hevc_win;
 mod hongguo;
 mod mp4_decrypt;
 mod multi_source;
+mod playback_v5;
 mod updater;
 
 use app_search::SearchCursor;
@@ -150,7 +152,10 @@ async fn get_play_url_inner(
         // 优先走 App 端直连按清晰度偏好选流，避免网页端受限或超时拖慢首帧；失败再回退网页端
         match app_playback::fetch_app_play_url_with_pref(&vid, &pref).await {
             Ok(res) => res,
-            Err(_) => hongguo::fetch_play_url(&series_id, &vid).await?,
+            Err(app_err) => match hongguo::fetch_play_url(&series_id, &vid).await {
+                Ok(web_res) => web_res,
+                Err(_) => return Err(app_err),
+            },
         }
     };
     let prepared = match app_playback::prepare_playable_response(raw).await {
@@ -162,7 +167,10 @@ async fn get_play_url_inner(
             tokio::time::sleep(Duration::from_millis(200)).await;
             let retry_raw = match app_playback::fetch_app_play_url_with_pref(&vid, &pref).await {
                 Ok(res) => res,
-                Err(_) => hongguo::fetch_play_url(&series_id, &vid).await?,
+                Err(app_err) => match hongguo::fetch_play_url(&series_id, &vid).await {
+                    Ok(web_res) => web_res,
+                    Err(_) => return Err(app_err),
+                },
             };
             app_playback::prepare_playable_response(retry_raw).await?
         }
@@ -413,6 +421,41 @@ async fn account_pull_history() -> Result<Vec<account::CloudHistoryItem>, String
     account::account_pull_history().await
 }
 
+#[tauri::command]
+async fn dlna_discover() -> Result<Vec<dlna::DlnaDevice>, String> {
+    dlna::discover_devices().await
+}
+
+#[tauri::command]
+async fn dlna_cast(
+    control_url: String,
+    device_host: String,
+    device_name: String,
+    media_url: String,
+    title: String,
+    seek_sec: Option<f64>,
+) -> Result<dlna::DlnaCastSession, String> {
+    dlna::cast_media(
+        &control_url,
+        &device_host,
+        &device_name,
+        &media_url,
+        &title,
+        seek_sec.unwrap_or(0.0),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn dlna_control(control_url: String, action: String, value: Option<f64>) -> Result<(), String> {
+    dlna::control_media(&control_url, &action, value).await
+}
+
+#[tauri::command]
+async fn dlna_status(control_url: String) -> Result<dlna::DlnaPlaybackStatus, String> {
+    dlna::get_status(&control_url).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -482,6 +525,10 @@ pub fn run() {
             get_series_seasons,
             get_series_related,
             get_new_releases,
+            dlna_discover,
+            dlna_cast,
+            dlna_control,
+            dlna_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

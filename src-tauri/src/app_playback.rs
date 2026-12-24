@@ -9,11 +9,15 @@ use serde_json::{json, Value};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::app_search::{build_app_ua, get_device_identity, gzip_bytes, md5_bytes, now_ms, python_url_encode, sm3};
+use crate::app_search::{
+    build_app_ua, get_device_identity, gzip_bytes, md5_bytes, now_ms, python_url_encode, sm3,
+    DeviceIdentity,
+};
 use crate::hongguo::{
     AdaptationItem, DramaItem, EpisodeItem, NewReleaseItem, NewReleaseResponse, PlayUrlResponse,
     RelatedWorksResponse, SeasonItem, SeriesDetailResponse,
 };
+use crate::playback_v5::{sign_playback_v5, DEFAULT_FIELD21};
 
 type Aes128CbcNoPad = cbc::Encryptor<aes::Aes128>;
 
@@ -22,10 +26,63 @@ const DETAIL_HOSTS: [&str; 3] = [
     "api5-normal-sinfonlinea.fqnovel.com",
     "api5-normal-sinfonlinec.fqnovel.com",
 ];
-const VIDEO_API: &str = "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/v1/";
-const VIDEO_TAB_API: &str = "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/";
-const PLAYER_API: &str = "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/player/v1";
+const VIDEO_MODEL_V1_PATH: &str = "/novel/player/video_model/v1/";
+const MULTI_VIDEO_MODEL_PLAYER_PATH: &str = "/novel/player/multi_video_model/player/v1";
+const VIDEO_TAB_API_PATH: &str = "/reading/bookapi/video_tab/multi_video_model/v1/";
 const VIDEO_REFERER: &str = "https://novelquickapp.com/";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum PlayRoute {
+    None = 0,
+    V5SingleReading = 1,
+    V5TabB = 2,
+    V5SingleLf = 3,
+    V5TabHl = 4,
+    V5PlayerB = 5,
+    LegacyPlayerB = 6,
+}
+
+impl PlayRoute {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::V5SingleReading,
+            2 => Self::V5TabB,
+            3 => Self::V5SingleLf,
+            4 => Self::V5TabHl,
+            5 => Self::V5PlayerB,
+            6 => Self::LegacyPlayerB,
+            _ => Self::None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::V5SingleReading => "v5-single(reading)",
+            Self::V5TabB => "v5-tab(b)",
+            Self::V5SingleLf => "v5-single(lf)",
+            Self::V5TabHl => "v5-tab(hl)",
+            Self::V5PlayerB => "v5-player(b)",
+            Self::LegacyPlayerB => "legacy-player(b)",
+            Self::None => "none",
+        }
+    }
+}
+
+fn preferred_route_store() -> &'static std::sync::atomic::AtomicU8 {
+    static STORE: OnceLock<std::sync::atomic::AtomicU8> = OnceLock::new();
+    STORE.get_or_init(|| std::sync::atomic::AtomicU8::new(PlayRoute::None as u8))
+}
+
+fn get_preferred_route() -> PlayRoute {
+    PlayRoute::from_u8(preferred_route_store().load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn set_preferred_route(route: PlayRoute) {
+    if route != PlayRoute::None {
+        preferred_route_store().store(route as u8, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct QualityPref {
@@ -1080,166 +1137,393 @@ pub async fn fetch_app_play_url_with_pref(vid: &str, pref: &QualityPref) -> Resu
     }
 }
 
+fn build_v5_common_pairs(identity: &DeviceIdentity, version_code: &str, version_name: &str) -> Vec<(&'static str, String)> {
+    let profile = identity.profile;
+    vec![
+        ("aid", "8662".into()),
+        ("app_name", "novelread".into()),
+        ("version_code", version_code.into()),
+        ("version_name", version_name.into()),
+        ("update_version_code", version_code.into()),
+        ("manifest_version_code", version_code.into()),
+        ("os", "android".into()),
+        ("ssmix", "a".into()),
+        ("channel", "update_64".into()),
+        ("device_platform", "android".into()),
+        ("device_type", profile.device_model.into()),
+        ("device_brand", profile.device_brand.into()),
+        ("os_version", profile.os_version.into()),
+        ("os_api", profile.os_api.to_string()),
+        ("ac", "wifi".into()),
+        ("language", "zh".into()),
+        ("host_abi", "arm64-v8a".into()),
+        ("iid", identity.iid.clone()),
+        ("cdid", identity.cdid.clone()),
+        ("device_id", identity.device_id.clone()),
+    ]
+}
+
+async fn try_play_route(
+    route: PlayRoute,
+    vid: &str,
+    identity: &DeviceIdentity,
+    pref: &QualityPref,
+    video_ua: &str,
+) -> Result<PlayUrlResponse, String> {
+    let label = route.label();
+    let profile = identity.profile;
+
+    let run = async {
+        let resp = match route {
+            PlayRoute::V5SingleReading | PlayRoute::V5SingleLf => {
+                let host = if route == PlayRoute::V5SingleReading {
+                    "reading.snssdk.com"
+                } else {
+                    "api5-normal-lf.fqnovel.com"
+                };
+                let payload = serde_json::to_vec(&json!({
+                    "video_id": vid,
+                    "video_id_type": 0,
+                    "device_level": 4,
+                    "need_all_video_definition": true,
+                    "need_mp4_align": false,
+                    "use_os_player": false,
+                    "video_platform": 1024,
+                    "source": 4,
+                    "from_video_id": ""
+                }))
+                .map_err(|e| e.to_string())?;
+                let body = gzip_bytes(&payload)?;
+                let base_pairs = build_v5_common_pairs(identity, "74732", "7.4.7.32");
+                let base_url = format!("https://{host}{VIDEO_MODEL_V1_PATH}");
+                let signed = sign_playback_v5(&base_url, &base_pairs, Some(&body), &profile, DEFAULT_FIELD21)?;
+                let mut req = playback_client()
+                    .post(&signed.url)
+                    .header("User-Agent", video_ua)
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json; charset=utf-8")
+                    .header("Content-Encoding", "gzip")
+                    .header("x-khronos", signed.khronos)
+                    .header("x-helios", signed.helios)
+                    .header("x-medusa", signed.medusa);
+                if let Some(stub) = signed.ss_stub {
+                    req = req.header("x-ss-stub", stub);
+                }
+                req.body(body)
+                    .send()
+                    .await
+                    .map_err(|e| format!("{label} 网络失败: {e}"))?
+            }
+            PlayRoute::V5TabB | PlayRoute::V5TabHl => {
+                let host = if route == PlayRoute::V5TabB {
+                    "api5-normal-sinfonlineb.fqnovel.com"
+                } else {
+                    "api5-normal-hl.fqnovel.com"
+                };
+                let mut base_pairs = build_v5_common_pairs(identity, "74732", "7.4.7.32");
+                base_pairs.push(("video_id", vid.to_string()));
+                base_pairs.push(("video_id_type", "0".into()));
+                base_pairs.push(("device_level", "1".into()));
+                base_pairs.push(("need_all_video_definition", "1".into()));
+                base_pairs.push(("need_mp4_align", "0".into()));
+                base_pairs.push(("use_os_player", "0".into()));
+                base_pairs.push(("video_platform", "1024".into()));
+                base_pairs.push(("source", "0".into()));
+                base_pairs.push(("from_video_id", "".into()));
+                let base_url = format!("https://{host}{VIDEO_TAB_API_PATH}");
+                let signed = sign_playback_v5(&base_url, &base_pairs, None, &profile, DEFAULT_FIELD21)?;
+                // GET 请求严禁携带 x-ss-stub / Content-Type / Content-Encoding
+                playback_client()
+                    .get(&signed.url)
+                    .header("User-Agent", video_ua)
+                    .header("Accept", "application/json; charset=utf-8")
+                    .header("Accept-Language", "zh-CN,zh;q=0.9")
+                    .header("x-khronos", signed.khronos)
+                    .header("x-helios", signed.helios)
+                    .header("x-medusa", signed.medusa)
+                    .send()
+                    .await
+                    .map_err(|e| format!("{label} 网络失败: {e}"))?
+            }
+            PlayRoute::V5PlayerB => {
+                let payload = serde_json::to_vec(&json!({
+                    "biz_param": {
+                        "detail_page_version": 0,
+                        "device_level": 1,
+                        "disable_digg_stat": false,
+                        "disable_video_relate_book": false,
+                        "need_all_video_definition": true,
+                        "need_mp4_align": false,
+                        "use_os_player": false,
+                        "use_server_dns": false,
+                        "video_platform": 1024
+                    },
+                    "mixed_video_id_map": { "1004": [vid] },
+                    "dr_scene": "player"
+                }))
+                .map_err(|e| e.to_string())?;
+                let body = gzip_bytes(&payload)?;
+                let base_pairs = vec![
+                    ("aid", "8662".into()),
+                    ("app_name", "novelread".into()),
+                    ("version_code", "74332".into()),
+                    ("version_name", "7.4.3.32".into()),
+                    ("channel", "update_64".into()),
+                    ("device_platform", "android".into()),
+                    ("device_type", profile.device_model.into()),
+                    ("device_brand", profile.device_brand.into()),
+                    ("os_version", profile.os_version.into()),
+                    ("os_api", profile.os_api.to_string()),
+                    ("update_version_code", "74332".into()),
+                    ("iid", identity.iid.clone()),
+                    ("cdid", identity.cdid.clone()),
+                    ("device_id", identity.device_id.clone()),
+                ];
+                let base_url = format!("https://api5-normal-sinfonlineb.fqnovel.com{MULTI_VIDEO_MODEL_PLAYER_PATH}");
+                let signed = sign_playback_v5(&base_url, &base_pairs, Some(&body), &profile, DEFAULT_FIELD21)?;
+                let mut req = playback_client()
+                    .post(&signed.url)
+                    .header("User-Agent", video_ua)
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json; charset=utf-8")
+                    .header("Content-Encoding", "gzip")
+                    .header("x-khronos", signed.khronos)
+                    .header("x-helios", signed.helios)
+                    .header("x-medusa", signed.medusa);
+                if let Some(stub) = signed.ss_stub {
+                    req = req.header("x-ss-stub", stub);
+                }
+                req.body(body)
+                    .send()
+                    .await
+                    .map_err(|e| format!("{label} 网络失败: {e}"))?
+            }
+            PlayRoute::LegacyPlayerB => {
+                let payload = serde_json::to_vec(&json!({
+                    "biz_param": {
+                        "detail_page_version": 0,
+                        "device_level": 1,
+                        "disable_digg_stat": false,
+                        "disable_video_relate_book": false,
+                        "need_all_video_definition": true,
+                        "need_mp4_align": false,
+                        "use_os_player": false,
+                        "use_server_dns": false,
+                        "video_platform": 1024
+                    },
+                    "mixed_video_id_map": { "1004": [vid] },
+                    "dr_scene": "player"
+                }))
+                .map_err(|e| e.to_string())?;
+                let body = gzip_bytes(&payload)?;
+                let stub = hex::encode_upper(md5_bytes(&body));
+                let ticket = now_ms();
+                let ts = ticket / 1000;
+                let query = python_url_encode(&[
+                    ("aid", "8662".into()),
+                    ("app_name", "novelread".into()),
+                    ("version_code", "74332".into()),
+                    ("version_name", "7.4.3.32".into()),
+                    ("channel", "update_64".into()),
+                    ("device_platform", "android".into()),
+                    ("device_type", profile.device_model.into()),
+                    ("device_brand", profile.device_brand.into()),
+                    ("os_version", profile.os_version.into()),
+                    ("os_api", profile.os_api.to_string()),
+                    ("update_version_code", "74332".into()),
+                    ("iid", identity.iid.clone()),
+                    ("cdid", identity.cdid.clone()),
+                    ("device_id", identity.device_id.clone()),
+                    ("ts", ts.to_string()),
+                    ("_rticket", ticket.to_string()),
+                ]);
+                let argus = sign_argus(&query, &stub, ts, 8662, &identity.device_id, &identity.iid)?;
+                let ladon = sign_ladon(ts, 8662);
+                let url = format!("https://api5-normal-sinfonlineb.fqnovel.com{MULTI_VIDEO_MODEL_PLAYER_PATH}?{query}");
+                playback_client()
+                    .post(&url)
+                    .header("User-Agent", video_ua)
+                    .header("Accept", "application/json; charset=utf-8,application/x-protobuf")
+                    .header("Content-Type", "application/json; charset=UTF-8")
+                    .header("Content-Encoding", "gzip")
+                    .header("x-ss-req-ticket", ticket.to_string())
+                    .header("sdk-version", "2")
+                    .header("x-xs-from-web", "0")
+                    .header("passport-sdk-version", "5051452")
+                    .header("x-ss-dp", "8662")
+                    .header("x-khronos", ts.to_string())
+                    .header("x-ladon", ladon)
+                    .header("x-argus", argus)
+                    .header("x-ss-stub", &stub)
+                    .body(body)
+                    .send()
+                    .await
+                    .map_err(|e| format!("{label} 网络失败: {e}"))?
+            }
+            PlayRoute::None => return Err("无效路由".to_string()),
+        };
+
+        let status = resp.status();
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| format!("{label} 读取失败: {e}"))?;
+        if text.trim().is_empty() {
+            return Err(format!("{label} HTTP {} 空响应", status.as_u16()));
+        }
+        let outer: Value = serde_json::from_str(&text)
+            .map_err(|e| format!("{label} JSON解析失败: {e}"))?;
+        if let Some(code) = outer.get("code").and_then(|v| v.as_i64()) {
+            if code != 0 {
+                return Err(format!("{label} code={code}"));
+            }
+        }
+        match extract_play_from_outer(&outer, vid, pref, video_ua).await? {
+            Some(res) => Ok(res),
+            None => Err(format!("{label} 无可用播放模型")),
+        }
+    };
+
+    tokio::time::timeout(Duration::from_secs(6), run)
+        .await
+        .map_err(|_| format!("{label} 超时"))?
+}
+
+async fn race_routes(
+    routes: &[PlayRoute],
+    vid: &str,
+    identity: &DeviceIdentity,
+    pref: &QualityPref,
+    video_ua: &str,
+) -> Result<(PlayRoute, PlayUrlResponse), (Option<String>, Vec<String>)> {
+    let mut join_set = tokio::task::JoinSet::new();
+    for &route in routes {
+        let vid_owned = vid.to_string();
+        let id_owned = identity.clone();
+        let pref_owned = pref.clone();
+        let ua_owned = video_ua.to_string();
+        join_set.spawn(async move {
+            let res = try_play_route(route, &vid_owned, &id_owned, &pref_owned, &ua_owned).await;
+            (route, res)
+        });
+    }
+
+    let mut strict_err: Option<String> = None;
+    let mut errs: Vec<String> = Vec::with_capacity(routes.len());
+    while let Some(joined) = join_set.join_next().await {
+        match joined {
+            Ok((route, Ok(res))) => {
+                join_set.abort_all();
+                return Ok((route, res));
+            }
+            Ok((_route, Err(e))) => {
+                if e.starts_with("STRICT_QUALITY:") {
+                    strict_err = Some(e);
+                } else {
+                    errs.push(e);
+                }
+            }
+            Err(join_err) => {
+                errs.push(format!("竞速任务异常: {join_err}"));
+            }
+        }
+    }
+    Err((strict_err, errs))
+}
+
 async fn fetch_app_play_url_once(vid: &str, pref: &QualityPref) -> Result<PlayUrlResponse, String> {
     let identity = get_device_identity().await?;
     let profile = identity.profile;
-    let video_ua = build_app_ua(&profile, "71332", true);
+    let video_ua = build_app_ua(&profile, "73932", true);
+    let mut all_errs: Vec<String> = Vec::new();
     let mut strict_quality_err: Option<String> = None;
 
-    for host in DETAIL_HOSTS {
-        let ticket = now_ms();
-        let ts = ticket / 1000;
-        let query = python_url_encode(&[
-            ("aid", "8662".into()),
-            ("app_name", "novelread".into()),
-            ("version_code", "74332".into()),
-            ("version_name", "7.4.3.32".into()),
-            ("channel", "update_64".into()),
-            ("device_platform", "android".into()),
-            ("device_type", profile.device_model.into()),
-            ("device_brand", profile.device_brand.into()),
-            ("os_version", profile.os_version.into()),
-            ("os_api", profile.os_api.to_string()),
-            ("update_version_code", "74332".into()),
-            ("iid", identity.iid.clone()),
-            ("cdid", identity.cdid.clone()),
-            ("device_id", identity.device_id.clone()),
-            ("video_id", vid.to_string()),
-            ("video_id_type", "0".into()),
-            ("device_level", "1".into()),
-            ("need_all_video_definition", "1".into()),
-            ("need_mp4_align", "0".into()),
-            ("use_os_player", "0".into()),
-            ("video_platform", "1024".into()),
-            ("source", "0".into()),
-            ("from_video_id", "".into()),
-            ("ts", ts.to_string()),
-            ("_rticket", ticket.to_string()),
-        ]);
-        let argus = sign_argus(&query, "", ts, 8662, &identity.device_id, &identity.iid)?;
-        let ladon = sign_ladon(ts, 8662);
-        let api_url = VIDEO_TAB_API.replace("api5-normal-sinfonlineb.fqnovel.com", host);
-        let url = format!("{api_url}?{query}");
+    // Batch 1（极速主通道，并发 2 路，命中记住的首选路线优先并发）
+    let preferred = get_preferred_route();
+    let mut batch1: Vec<PlayRoute> = Vec::with_capacity(2);
+    if preferred != PlayRoute::None && preferred != PlayRoute::LegacyPlayerB {
+        batch1.push(preferred);
+        let companion = if preferred == PlayRoute::V5SingleReading {
+            PlayRoute::V5TabB
+        } else {
+            PlayRoute::V5SingleReading
+        };
+        if !batch1.contains(&companion) {
+            batch1.push(companion);
+        }
+    } else {
+        batch1.push(PlayRoute::V5SingleReading);
+        batch1.push(PlayRoute::V5TabB);
+    }
 
-        let resp = match playback_client()
-            .get(&url)
-            .header("User-Agent", &video_ua)
-            .header("Accept", "application/json; charset=utf-8,application/x-protobuf")
-            .header("x-ss-req-ticket", ticket.to_string())
-            .header("sdk-version", "2")
-            .header("x-xs-from-web", "0")
-            .header("passport-sdk-version", "5051452")
-            .header("x-ss-dp", "8662")
-            .header("x-khronos", ts.to_string())
-            .header("x-ladon", ladon)
-            .header("x-argus", argus)
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        let outer: Value = match resp.json().await {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        match extract_play_from_outer(&outer, vid, pref, &video_ua).await {
-            Ok(Some(res)) => return Ok(res),
-            Ok(None) => {}
-            Err(e) => {
-                strict_quality_err = Some(e);
+    match race_routes(&batch1, vid, &identity, pref, &video_ua).await {
+        Ok((route, res)) => {
+            set_preferred_route(route);
+            return Ok(res);
+        }
+        Err((strict, errs)) => {
+            if let Some(s) = strict {
+                return Err(s);
+            }
+            all_errs.extend(errs);
+        }
+    }
+
+    // Batch 2（仅当主通道全失败/全空时触发，并发备用 V5 线路）
+    let batch2: Vec<PlayRoute> = [
+        PlayRoute::V5SingleLf,
+        PlayRoute::V5TabHl,
+        PlayRoute::V5PlayerB,
+        PlayRoute::V5SingleReading,
+        PlayRoute::V5TabB,
+    ]
+    .into_iter()
+    .filter(|r| !batch1.contains(r))
+    .take(3)
+    .collect();
+
+    if !batch2.is_empty() {
+        match race_routes(&batch2, vid, &identity, pref, &video_ua).await {
+            Ok((route, res)) => {
+                set_preferred_route(route);
+                return Ok(res);
+            }
+            Err((strict, errs)) => {
+                if let Some(s) = strict {
+                    strict_quality_err = Some(s);
+                }
+                all_errs.extend(errs);
             }
         }
     }
 
-    let payload = serde_json::to_vec(&json!({
-        "biz_param": {
-            "detail_page_version": 0,
-            "device_level": 1,
-            "disable_digg_stat": false,
-            "disable_video_relate_book": false,
-            "need_all_video_definition": true,
-            "need_mp4_align": false,
-            "use_os_player": false,
-            "use_server_dns": false,
-            "video_platform": 1024
-        },
-        "mixed_video_id_map": { "1004": [vid] },
-        "dr_scene": "player"
-    }))
-    .map_err(|e| e.to_string())?;
-    let body = gzip_bytes(&payload)?;
-    let stub = hex::encode_upper(md5_bytes(&body));
-
-    for api_base in [PLAYER_API, VIDEO_API] {
-        let ticket = now_ms();
-        let ts = ticket / 1000;
-        let query = python_url_encode(&[
-            ("aid", "8662".into()),
-            ("app_name", "novelread".into()),
-            ("version_code", "74332".into()),
-            ("version_name", "7.4.3.32".into()),
-            ("channel", "update_64".into()),
-            ("device_platform", "android".into()),
-            ("device_type", profile.device_model.into()),
-            ("device_brand", profile.device_brand.into()),
-            ("os_version", profile.os_version.into()),
-            ("os_api", profile.os_api.to_string()),
-            ("update_version_code", "74332".into()),
-            ("iid", identity.iid.clone()),
-            ("cdid", identity.cdid.clone()),
-            ("device_id", identity.device_id.clone()),
-            ("ts", ts.to_string()),
-            ("_rticket", ticket.to_string()),
-        ]);
-        let argus = sign_argus(&query, &stub, ts, 8662, &identity.device_id, &identity.iid)?;
-        let ladon = sign_ladon(ts, 8662);
-        let url = format!("{api_base}?{query}");
-
-        let resp = match playback_client()
-            .post(&url)
-            .header("User-Agent", &video_ua)
-            .header("Accept", "application/json; charset=utf-8,application/x-protobuf")
-            .header("Content-Type", "application/json; charset=UTF-8")
-            .header("Content-Encoding", "gzip")
-            .header("x-ss-req-ticket", ticket.to_string())
-            .header("sdk-version", "2")
-            .header("x-xs-from-web", "0")
-            .header("passport-sdk-version", "5051452")
-            .header("x-ss-dp", "8662")
-            .header("x-khronos", ts.to_string())
-            .header("x-ladon", ladon)
-            .header("x-argus", argus)
-            .header("x-ss-stub", &stub)
-            .body(body.clone())
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        let outer: Value = match resp.json().await {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        match extract_play_from_outer(&outer, vid, pref, &video_ua).await {
-            Ok(Some(res)) => return Ok(res),
-            Ok(None) => {}
-            Err(e) => {
-                strict_quality_err = Some(e);
+    // Batch 3（仅当所有 V5 线路均失败时触发，旧签名兜底）
+    match try_play_route(PlayRoute::LegacyPlayerB, vid, &identity, pref, &video_ua).await {
+        Ok(res) => return Ok(res),
+        Err(e) => {
+            if e.starts_with("STRICT_QUALITY:") {
+                return Err(e);
             }
+            all_errs.push(e);
         }
     }
 
     if let Some(err) = strict_quality_err {
         return Err(err);
     }
-    Err("App 端未获取到该集播放直链".to_string())
+    let summary = all_errs.join(" | ");
+    if summary.is_empty() {
+        Err("App 端未获取到该集播放直链".to_string())
+    } else {
+        Err(format!("App 端未获取到该集播放直链（{summary}）"))
+    }
 }
 
 async fn extract_play_from_outer(outer: &Value, vid: &str, pref: &QualityPref, video_ua: &str) -> Result<Option<PlayUrlResponse>, String> {
     let model_val = outer
-        .pointer(&format!("/data/video_model_data/{vid}/video_model"))
+        .pointer("/data/video_model")
+        .or_else(|| outer.pointer(&format!("/data/1004/{vid}/video_model")))
+        .or_else(|| outer.pointer(&format!("/data/video_model_data/{vid}/video_model")))
         .or_else(|| outer.pointer(&format!("/data/{vid}/video_model")))
         .or_else(|| outer.pointer(&format!("/data/video_model/{vid}")))
         .or_else(|| outer.pointer("/data/video_data/video_model"))
@@ -2126,4 +2410,79 @@ pub async fn fetch_new_releases(date: &str, kind: &str) -> Result<NewReleaseResp
         dates,
         items,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore]
+    async fn test_real_v5_playback_speed() {
+        let series_id = match crate::app_search::search_app("史前传承", 1, None).await {
+            Ok(sr) if !sr.results.is_empty() => {
+                println!(
+                    "搜索命中剧集: {} ({})",
+                    sr.results[0].series_title, sr.results[0].series_id
+                );
+                sr.results[0].series_id.clone()
+            }
+            _ => {
+                let br = crate::hongguo::browse_list("real-drama", "", 1)
+                    .await
+                    .expect("browse_list 失败");
+                let first = br.results.first().expect("榜单为空");
+                println!("回退榜单剧集: {} ({})", first.series_title, first.series_id);
+                first.series_id.clone()
+            }
+        };
+
+        let detail = fetch_app_episode_list(&series_id)
+            .await
+            .expect("fetch_app_episode_list 失败");
+        println!(
+            "剧集详情: {} 共 {} 集",
+            detail.series_title,
+            detail.episodes.len()
+        );
+        assert!(!detail.episodes.is_empty(), "分集列表为空");
+
+        let ep1 = &detail.episodes[0];
+        let t1 = std::time::Instant::now();
+        let res1 = fetch_app_play_url_with_pref(&ep1.vid, &QualityPref::default())
+            .await
+            .expect("第 1 集取链失败");
+        let ms1 = t1.elapsed().as_millis();
+        println!(
+            "第 {} 集: {}ms | route={} | codec={} | quality={} | spade={} | url_prefix={}",
+            ep1.index,
+            ms1,
+            get_preferred_route().label(),
+            res1.codec,
+            res1.quality_label,
+            res1.has_spade_a,
+            &res1.url[..res1.url.len().min(60)]
+        );
+        assert!(res1.url.starts_with("http://") || res1.url.starts_with("https://"));
+
+        if detail.episodes.len() >= 11 {
+            let ep_late = detail.episodes.get(15).unwrap_or(&detail.episodes[10]);
+            let t2 = std::time::Instant::now();
+            let res2 = fetch_app_play_url_with_pref(&ep_late.vid, &QualityPref::default())
+                .await
+                .expect("后集取链失败");
+            let ms2 = t2.elapsed().as_millis();
+            println!(
+                "第 {} 集: {}ms | route={} | codec={} | quality={} | spade={} | url_prefix={}",
+                ep_late.index,
+                ms2,
+                get_preferred_route().label(),
+                res2.codec,
+                res2.quality_label,
+                res2.has_spade_a,
+                &res2.url[..res2.url.len().min(60)]
+            );
+            assert!(res2.url.starts_with("http://") || res2.url.starts_with("https://"));
+        }
+    }
 }

@@ -11,6 +11,8 @@ import {
   Gauge,
   Tv,
   Sparkles,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import {
   browseCatalog,
@@ -79,8 +81,12 @@ export default function TvPlayerPage({
   const [isPlaying, setIsPlaying] = useState(false);
   const [curTime, setCurTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
+  const effectiveFullscreen = isFullscreen || pseudoFullscreen;
 
   const pageRef = useRef(null);
+  const stageRef = useRef(null);
   const videoRef = useRef(null);
   const epBtnRefs = useRef(new Map());
   const pendingSeekRef = useRef(0);
@@ -402,6 +408,44 @@ export default function TvPlayerPage({
     return () => window.removeEventListener('keydown', onKey);
   }, [nativeMode, playUrl]);
 
+  const toggleFullscreen = useCallback(() => {
+    if (nativeMode) return;
+    if (pseudoFullscreen) {
+      setPseudoFullscreen(false);
+      return;
+    }
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl) {
+      const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+      if (exitFn) exitFn.call(document).catch(() => {});
+      return;
+    }
+    const stage = stageRef.current;
+    const reqFn = stage?.requestFullscreen || stage?.webkitRequestFullscreen;
+    if (reqFn) {
+      Promise.resolve(reqFn.call(stage)).catch(() => {
+        setPseudoFullscreen(true);
+      });
+    } else {
+      setPseudoFullscreen(true);
+    }
+  }, [nativeMode, pseudoFullscreen]);
+
+  useEffect(() => {
+    if (nativeMode) return undefined;
+    const onFsChange = () => {
+      const fs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+      setIsFullscreen(fs);
+      if (fs) setPseudoFullscreen(false);
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
+  }, [nativeMode]);
+
   const handlePlayNow = () => {
     if (!detail || !currentEp) return;
     if (nativeMode) {
@@ -487,7 +531,17 @@ export default function TvPlayerPage({
 
       {/* 左侧：播放舞台 / 剧集信息 + 大号操作按钮 */}
       <section className="flex flex-1 flex-col gap-5">
-        <div className="relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl">
+        <div
+          ref={stageRef}
+          onDoubleClick={() => {
+            if (!nativeMode && playUrl) toggleFullscreen();
+          }}
+          className={
+            pseudoFullscreen
+              ? 'fixed inset-0 z-[90] flex h-[100dvh] w-screen items-center justify-center bg-black'
+              : 'relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl'
+          }
+        >
           {(detail?.cover || drama.cover) && (
             <img
               src={detail?.cover || drama.cover}
@@ -669,6 +723,23 @@ export default function TvPlayerPage({
             <Gauge className="h-5 w-5 text-emerald-300" />
             倍速：{speed}x
           </button>
+
+          {!nativeMode && (
+            <button
+              type="button"
+              data-tv-focusable="true"
+              disabled={!playUrl}
+              onClick={toggleFullscreen}
+              className="tv-focusable inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-white/15 bg-zinc-900 px-5 text-[15px] font-semibold text-zinc-100 disabled:opacity-35"
+            >
+              {effectiveFullscreen ? (
+                <Minimize2 className="h-5 w-5 text-sky-300" />
+              ) : (
+                <Maximize2 className="h-5 w-5 text-sky-300" />
+              )}
+              {effectiveFullscreen ? '退出全屏' : '全屏'}
+            </button>
+          )}
 
           <button
             type="button"
