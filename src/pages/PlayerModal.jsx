@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { allocateDanmakuTrack } from '../lib/danmakuTrack';
 import {
   X,
   Loader2,
@@ -195,6 +196,7 @@ export default function PlayerModal({
   const pendingSeekRef = useRef(0);
   const pendingSeekTailRef = useRef(false);
   const firedDanmakuRef = useRef(new Set());
+  const danmakuTracksRef = useRef([]);
   const lastTimeRef = useRef(0);
   const prewarmedVidRef = useRef('');
   const tempSpeedActiveRef = useRef(false);
@@ -531,6 +533,7 @@ export default function PlayerModal({
       autoNextTimerRef.current = null;
     }
     firedDanmakuRef.current = new Set();
+    danmakuTracksRef.current = [];
     lastTimeRef.current = 0;
     prewarmedVidRef.current = '';
     pendingSeekRef.current = seekTo;
@@ -1139,30 +1142,47 @@ export default function PlayerModal({
       }
     }
 
-    // 拖动回退或循环播放时重置已发射弹幕，防止内存累积
+    // 拖动回退或循环播放时重置已发射弹幕与轨道占用状态，防止内存累积
     if (t + 2 < lastTimeRef.current) {
       firedDanmakuRef.current = new Set();
+      danmakuTracksRef.current = [];
       setActiveDanmaku([]);
     }
     lastTimeRef.current = t;
 
-    // 发射当前时间轴弹幕（严格限制活跃窗口上限 18 条）
+    // 发射当前时间轴弹幕（基于轨道占用精确防重叠，统一时长防追尾）
     if (prefs.danmakuEnabled && filteredDanmaku.length > 0 && !video.paused) {
+      const stageWidth = stageRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 800);
+      const stageHeight = stageRef.current?.clientHeight || 360;
+      const fontSize = prefs.danmakuFontSize || 16;
+      const rowHeight = fontSize + 14;
+      const trackCount = Math.max(4, Math.min(8, Math.floor(Math.max(120, stageHeight - 88) / rowHeight)));
+      const duration = 9;
       const newly = [];
       for (const item of filteredDanmaku) {
         if (item.time <= t && t - item.time < 2.2 && !firedDanmakuRef.current.has(item.id)) {
           firedDanmakuRef.current.add(item.id);
+          const track = allocateDanmakuTrack({
+            tracks: danmakuTracksRef.current,
+            trackCount,
+            text: item.text,
+            fontSize,
+            time: t,
+            duration,
+            containerWidth: stageWidth,
+          });
+          if (track < 0) continue;
           newly.push({
             ...item,
             key: `${item.id}-${Date.now()}`,
-            track: Math.floor(Math.random() * 6),
-            duration: 8 + Math.random() * 3,
+            track,
+            duration,
           });
           if (newly.length >= 4) break;
         }
       }
       if (newly.length > 0) {
-        setActiveDanmaku((prev) => [...prev.slice(-14), ...newly]);
+        setActiveDanmaku((prev) => [...prev.slice(-18), ...newly]);
       }
     }
 
@@ -2098,8 +2118,8 @@ export default function PlayerModal({
                         }}
                         className="danmaku-track-item absolute font-medium text-white"
                         style={{
-                          top: `${d.track * (prefs.danmakuFontSize + 12) + 4}px`,
-                          fontSize: `${prefs.danmakuFontSize}px`,
+                          top: `${d.track * ((prefs.danmakuFontSize || 16) + 14) + 6}px`,
+                          fontSize: `${prefs.danmakuFontSize || 16}px`,
                           animationDuration: `${d.duration}s`,
                           animationPlayState: isPlaying ? 'running' : 'paused',
                         }}

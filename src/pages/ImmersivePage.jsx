@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { allocateDanmakuTrack } from '../lib/danmakuTrack';
 import {
   Heart,
   ChevronUp,
@@ -134,6 +135,7 @@ export default function ImmersivePage({
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const firedDanmakuRef = useRef(new Set());
+  const danmakuTracksRef = useRef([]);
   const lastTimeRef = useRef(0);
   const lastSaveRef = useRef(0);
   const detailCacheRef = useRef(new Map());
@@ -335,6 +337,7 @@ export default function ImmersivePage({
     setDuration(0);
     setActiveDanmaku([]);
     firedDanmakuRef.current = new Set();
+    danmakuTracksRef.current = [];
     lastTimeRef.current = 0;
 
     try {
@@ -546,18 +549,33 @@ export default function ImmersivePage({
       });
     }
 
-    // 触发分时弹幕
+    // 触发分时弹幕（基于轨道占用精确防重叠）
     if (prefs.danmakuEnabled && filteredDanmaku.length > 0) {
       if (t + 1 < lastTimeRef.current) {
         firedDanmakuRef.current = new Set();
+        danmakuTracksRef.current = [];
+        setActiveDanmaku([]);
       }
+      const fontSize = Math.max(12, (prefs.danmakuFontSize || 16) - 2);
+      const containerWidth = videoRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 480);
+      const duration = 8;
       const due = [];
       for (let i = 0; i < filteredDanmaku.length; i += 1) {
         const d = filteredDanmaku[i];
         const sec = Number(d.time ?? d.offset ?? d.ts ?? 0);
         if (sec >= lastTimeRef.current && sec <= t + 0.35 && !firedDanmakuRef.current.has(i)) {
           firedDanmakuRef.current.add(i);
-          due.push({ id: `${i}_${Date.now()}`, text: d.text, row: i % 5 });
+          const row = allocateDanmakuTrack({
+            tracks: danmakuTracksRef.current,
+            trackCount: 5,
+            text: d.text,
+            fontSize,
+            time: t,
+            duration,
+            containerWidth,
+          });
+          if (row < 0) continue;
+          due.push({ id: `${i}_${Date.now()}`, text: d.text, row, duration });
         }
         if (due.length >= 3) break;
       }
@@ -918,11 +936,14 @@ export default function ImmersivePage({
                   {activeDanmaku.map((d) => (
                     <div
                       key={d.id}
+                      onAnimationEnd={() => {
+                        setActiveDanmaku((prev) => prev.filter((x) => x.id !== d.id));
+                      }}
                       style={{
-                        top: `${d.row * 26}px`,
+                        top: `${d.row * 28}px`,
                         opacity: prefs.danmakuOpacity ?? 0.85,
                         fontSize: `${Math.max(12, (prefs.danmakuFontSize || 16) - 2)}px`,
-                        animationDuration: '8s',
+                        animationDuration: `${d.duration || 8}s`,
                       }}
                       className="danmaku-track-item absolute font-medium text-white"
                     >

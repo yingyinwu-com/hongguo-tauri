@@ -40,6 +40,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Rational
 import android.util.TypedValue
 import android.view.Gravity
@@ -400,6 +401,7 @@ class NativePlayerActivity : AppCompatActivity() {
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
         exo.addListener(object : Player.Listener {
@@ -659,9 +661,20 @@ class NativePlayerActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode
-        // 画中画或分屏多窗口模式下返回桌面/切其他 App 时保持继续播放，互不干扰
+        // 画中画、分屏多窗口或熄屏锁屏状态下保持继续播放，互不干扰
         val inMultiWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode
-        if (!inPip && !inMultiWindow) {
+        val isScreenOn = try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+                pm?.isInteractive ?: true
+            } else {
+                @Suppress("DEPRECATION")
+                pm?.isScreenOn ?: true
+            }
+        } catch (_: Throwable) {
+            true
+        }
+        if (isScreenOn && !inPip && !inMultiWindow) {
             player?.pause()
         }
     }
@@ -842,6 +855,7 @@ import android.content.Intent
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
@@ -946,6 +960,31 @@ class MainActivity : TauriActivity() {
         } catch (_: Throwable) {
         }
         webView.addJavascriptInterface(NativePlayerBridge(this), "HongguoNativePlayer")
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // 熄屏时保持 WebView 播放定时器活跃，避免页内 <video> 自动停止播放
+        if (!isFinishing && immersiveFullscreen) {
+            val isScreenOn = try {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+                    pm?.isInteractive ?: true
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm?.isScreenOn ?: true
+                }
+            } catch (_: Throwable) {
+                true
+            }
+            if (!isScreenOn) {
+                try {
+                    attachedWebView?.onResume()
+                    attachedWebView?.resumeTimers()
+                } catch (_: Throwable) {
+                }
+            }
+        }
     }
 
     override fun onResume() {
