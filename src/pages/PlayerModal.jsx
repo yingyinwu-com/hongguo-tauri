@@ -1117,7 +1117,7 @@ export default function PlayerModal({
       const nextEp = curIdx >= 0 ? detail.episodes[curIdx + 1] : null;
       if (nextEp?.vid && prewarmedVidRef.current !== nextEp.vid) {
         prewarmedVidRef.current = nextEp.vid;
-        getPlayUrl(detail.series_id, nextEp.vid).catch(() => {});
+        getPlayUrl(detail.series_id, nextEp.vid, videoQuality).catch(() => {});
       }
     }
 

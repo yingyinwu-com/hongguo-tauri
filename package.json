@@ -1,7 +1,7 @@
 {
   "name": "hongguo",
   "private": true,
-  "version": "1.0.8",
+  "version": "1.0.9",
   "description": "红果短剧极速桌面版",
   "type": "module",
   "scripts": {

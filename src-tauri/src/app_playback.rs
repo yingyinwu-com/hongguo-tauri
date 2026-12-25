@@ -1013,7 +1013,9 @@ fn pick_video_from_model_with_pref(model: &Value, vid: &str, pref: &QualityPref)
             .to_string();
 
         let short_h = short_side_height(width, height, &definition);
-        let q_label = if !definition.is_empty() {
+        let q_label = if width > 0 && height > 0 && short_h > 0 {
+            quality_label_from_height(short_h)
+        } else if !definition.is_empty() {
             definition.clone()
         } else {
             quality_label_from_height(short_h)
@@ -1053,45 +1055,59 @@ fn pick_video_from_model_with_pref(model: &Value, vid: &str, pref: &QualityPref)
         return Ok(None);
     }
 
-    let score = |c: &VideoCandidate| -> i64 {
-        let tier = match (c.is_h264, c.is_plain) {
-            (true, true) => 40_000,
-            (true, false) => 30_000,
-            (false, true) => 20_000,
-            (false, false) => 10_000,
-        };
-        tier + c.short_height.min(9999) as i64
+    let codec_plain_bonus = |c: &VideoCandidate| -> u8 {
+        (if c.is_h264 { 2 } else { 0 }) + (if c.is_plain { 1 } else { 0 })
     };
 
     if let Some(target_h) = parse_target_quality(&pref.target) {
-        let mut qualified: Vec<&VideoCandidate> = candidates_out
+        // 1. 精确档位匹配（允许 40px 容差，覆盖 1088/728 等编码对齐宽高）
+        let mut exact: Vec<&VideoCandidate> = candidates_out
+            .iter()
+            .filter(|c| c.short_height > 0 && c.short_height.abs_diff(target_h) <= 40)
+            .collect();
+        if !exact.is_empty() {
+            exact.sort_by_key(|c| std::cmp::Reverse((codec_plain_bonus(c), c.short_height)));
+            return Ok(Some(exact[0].resp.clone()));
+        }
+
+        if pref.allow_lower {
+            // 2. 不超过目标的最高可用档位（例如选 540P 无 540P 时降到 480P，绝不反向跳 720P/1080P）
+            let mut lower_or_eq: Vec<&VideoCandidate> = candidates_out
+                .iter()
+                .filter(|c| c.short_height > 0 && c.short_height <= target_h)
+                .collect();
+            if !lower_or_eq.is_empty() {
+                lower_or_eq.sort_by_key(|c| std::cmp::Reverse((c.short_height, codec_plain_bonus(c))));
+                return Ok(Some(lower_or_eq[0].resp.clone()));
+            }
+            // 3. 所有可用流均高于目标（如最低仅 540P 而用户选 360P）时，取最接近的最低可用档
+            candidates_out.sort_by_key(|c| (if c.short_height > 0 { c.short_height } else { u32::MAX }, std::cmp::Reverse(codec_plain_bonus(c))));
+            return Ok(Some(candidates_out[0].resp.clone()));
+        }
+
+        // 下载严格画质模式：仅允许 >= target_h 的流
+        let mut higher_or_eq: Vec<&VideoCandidate> = candidates_out
             .iter()
             .filter(|c| c.short_height >= target_h)
             .collect();
-        if !qualified.is_empty() {
-            qualified.sort_by_key(|c| {
-                (
-                    std::cmp::Reverse(if c.is_h264 { 2 } else { 0 } + if c.is_plain { 1 } else { 0 }),
-                    c.short_height,
-                )
-            });
-            return Ok(Some(qualified[0].resp.clone()));
+        if !higher_or_eq.is_empty() {
+            higher_or_eq.sort_by_key(|c| (c.short_height, std::cmp::Reverse(codec_plain_bonus(c))));
+            return Ok(Some(higher_or_eq[0].resp.clone()));
         }
-        if !pref.allow_lower {
-            let max_h = candidates_out.iter().map(|c| c.short_height).max().unwrap_or(0);
-            let max_label = if max_h > 0 {
-                quality_label_from_height(max_h)
-            } else {
-                "未知画质".to_string()
-            };
-            return Err(format!(
-                "STRICT_QUALITY:未获取到 {}p 及以上画质（当前最高 {}），已关闭自动降级，未落盘低画质文件",
-                target_h, max_label
-            ));
-        }
+        let max_h = candidates_out.iter().map(|c| c.short_height).max().unwrap_or(0);
+        let max_label = if max_h > 0 {
+            quality_label_from_height(max_h)
+        } else {
+            "未知画质".to_string()
+        };
+        return Err(format!(
+            "STRICT_QUALITY:未获取到 {}p 及以上画质（当前最高 {}），已关闭自动降级，未落盘低画质文件",
+            target_h, max_label
+        ));
     }
 
-    candidates_out.sort_by_key(|c| std::cmp::Reverse(score(c)));
+    // 自动最高（auto）：清晰度第一优先（1080P HEVC > 720P H264），同清晰度优先 H264 / 明文
+    candidates_out.sort_by_key(|c| std::cmp::Reverse((c.short_height, codec_plain_bonus(c))));
     Ok(Some(candidates_out[0].resp.clone()))
 }
 
@@ -1519,6 +1535,55 @@ async fn fetch_app_play_url_once(vid: &str, pref: &QualityPref) -> Result<PlayUr
     }
 }
 
+fn resp_short_height(resp: &PlayUrlResponse) -> u32 {
+    short_side_height(resp.width, resp.height, &resp.definition)
+}
+
+fn resp_codec_plain_bonus(resp: &PlayUrlResponse) -> u8 {
+    let is_h264 = resp.codec.eq_ignore_ascii_case("h264") || resp.codec.eq_ignore_ascii_case("avc");
+    let is_plain = resp.spade_a.is_none();
+    (if is_h264 { 2 } else { 0 }) + (if is_plain { 1 } else { 0 })
+}
+
+fn candidate_satisfies_pref(resp: &PlayUrlResponse, pref: &QualityPref) -> bool {
+    let h = resp_short_height(resp);
+    if let Some(target_h) = parse_target_quality(&pref.target) {
+        h > 0 && h.abs_diff(target_h) <= 40
+    } else {
+        h >= 1080
+    }
+}
+
+fn is_better_for_pref(cand: &PlayUrlResponse, cur: &PlayUrlResponse, pref: &QualityPref) -> bool {
+    let ch = resp_short_height(cand);
+    let bh = resp_short_height(cur);
+    let cb = resp_codec_plain_bonus(cand);
+    let bb = resp_codec_plain_bonus(cur);
+
+    if let Some(target_h) = parse_target_quality(&pref.target) {
+        let rank = |h: u32, b: u8| -> (u8, i32, u8) {
+            if h > 0 && h.abs_diff(target_h) <= 40 {
+                (3, h as i32, b)
+            } else if pref.allow_lower {
+                if h > 0 && h <= target_h {
+                    (2, h as i32, b)
+                } else if h > 0 {
+                    (1, -(h as i32), b)
+                } else {
+                    (0, 0, b)
+                }
+            } else if h >= target_h {
+                (2, -(h as i32), b)
+            } else {
+                (0, h as i32, b)
+            }
+        };
+        rank(ch, cb) > rank(bh, bb)
+    } else {
+        (ch, cb) > (bh, bb)
+    }
+}
+
 async fn extract_play_from_outer(outer: &Value, vid: &str, pref: &QualityPref, video_ua: &str) -> Result<Option<PlayUrlResponse>, String> {
     let model_val = outer
         .pointer("/data/video_model")
@@ -1538,20 +1603,24 @@ async fn extract_play_from_outer(outer: &Value, vid: &str, pref: &QualityPref, v
         return Ok(None);
     };
     let mut last_strict_err: Option<String> = None;
-    let inline_res = match pick_video_from_model_with_pref(&m, vid, pref) {
+    let mut best = match pick_video_from_model_with_pref(&m, vid, pref) {
         Ok(r) => r,
         Err(e) => {
             last_strict_err = Some(e);
             None
         }
     };
-    if let Some(ref res) = inline_res {
-        if res.codec == "h264" && res.spade_a.is_none() && parse_target_quality(&pref.target).is_none() {
+    if let Some(ref res) = best {
+        if candidate_satisfies_pref(res, pref) {
             return Ok(Some(res.clone()));
         }
     }
     if let Some(fb_url) = m.get("fallback_api").and_then(extract_fallback_url) {
         let mut candidates = Vec::new();
+        // 优先请求 codec_type=1（通常返回包含 1080P HEVC 的完整阶梯）
+        if let Some(u) = replace_query_params(&fb_url, &[("codec_type", "1")]) {
+            candidates.push(u);
+        }
         if let Some(u) = replace_query_params(&fb_url, &[("codec_type", "0"), ("force_codec", "h264")]) {
             candidates.push(u);
         }
@@ -1566,9 +1635,6 @@ async fn extract_play_from_outer(outer: &Value, vid: &str, pref: &QualityPref, v
         ) {
             candidates.push(u);
         }
-        if let Some(u) = replace_query_params(&fb_url, &[("codec_type", "1")]) {
-            candidates.push(u);
-        }
         candidates.push(fb_url);
         for cand in candidates {
             if let Ok(fb_resp) = playback_client()
@@ -1581,8 +1647,17 @@ async fn extract_play_from_outer(outer: &Value, vid: &str, pref: &QualityPref, v
                     if let Some(info) = fb_json.pointer("/video_info/data") {
                         match pick_video_from_model_with_pref(info, vid, pref) {
                             Ok(Some(res)) => {
-                                if res.codec == "h264" || inline_res.is_none() {
-                                    return Ok(Some(res));
+                                let should_take = match best.as_ref() {
+                                    None => true,
+                                    Some(cur) => is_better_for_pref(&res, cur, pref),
+                                };
+                                if should_take {
+                                    best = Some(res);
+                                    if let Some(ref cur) = best {
+                                        if candidate_satisfies_pref(cur, pref) {
+                                            return Ok(Some(cur.clone()));
+                                        }
+                                    }
                                 }
                             }
                             Ok(None) => {}
@@ -1595,7 +1670,7 @@ async fn extract_play_from_outer(outer: &Value, vid: &str, pref: &QualityPref, v
             }
         }
     }
-    if let Some(res) = inline_res {
+    if let Some(res) = best {
         return Ok(Some(res));
     }
     if let Some(err) = last_strict_err {
@@ -1728,7 +1803,17 @@ async fn download_bytes_fast(
 /// - 若为普通远程 HTTP/HTTPS URL：包装为本地 `/proxy` 流地址，透传正确 `Referer` 与 `Range`。
 pub async fn prepare_playable_response(mut resp: PlayUrlResponse) -> Result<PlayUrlResponse, String> {
     if let Some(spade) = resp.spade_a.clone().filter(|s| !s.trim().is_empty()) {
-        let out_path = decrypted_cache_dir().join(format!("{}.mp4", safe_vid_name(&resp.vid)));
+        let q_part = {
+            let h = short_side_height(resp.width, resp.height, &resp.definition);
+            if h > 0 { format!("{h}p") } else { "auto".to_string() }
+        };
+        let c_part = safe_vid_name(&resp.codec);
+        let out_path = decrypted_cache_dir().join(format!(
+            "{}_{}_{}.mp4",
+            safe_vid_name(&resp.vid),
+            q_part,
+            c_part
+        ));
         let out_str = out_path.to_string_lossy().to_string();
 
         let cached_ok = std::fs::metadata(&out_path)
@@ -1880,35 +1965,181 @@ pub(crate) fn core_title(raw: &str) -> String {
     t
 }
 
-fn parse_season_num(title: &str) -> u32 {
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        regex::Regex::new(r"(?i)(?:第\s*([0-9一二三四五六七八九十两]+)\s*季|season\s*(\d+)|s(\d+))").unwrap()
-    });
-    let Some(cap) = re.captures(title) else {
-        return 1;
-    };
-    let raw = cap
-        .get(1)
-        .or_else(|| cap.get(2))
-        .or_else(|| cap.get(3))
-        .map(|m| m.as_str())
-        .unwrap_or("1");
+fn parse_cn_num(raw: &str) -> Option<u32> {
     if let Ok(n) = raw.parse::<u32>() {
-        return n.max(1);
+        return Some(n);
     }
     match raw {
-        "一" => 1,
-        "二" | "两" => 2,
-        "三" => 3,
-        "四" => 4,
-        "五" => 5,
-        "六" => 6,
-        "七" => 7,
-        "八" => 8,
-        "九" => 9,
-        "十" => 10,
-        _ => 1,
+        "一" => Some(1),
+        "二" | "两" => Some(2),
+        "三" => Some(3),
+        "四" => Some(4),
+        "五" => Some(5),
+        "六" => Some(6),
+        "七" => Some(7),
+        "八" => Some(8),
+        "九" => Some(9),
+        "十" => Some(10),
+        _ => None,
+    }
+}
+
+fn parse_season_num(title: &str) -> u32 {
+    static EXPLICIT_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static ZHI_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static ROMAN_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static SEQUEL_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static BRACKET_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static VERSION_TAIL_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static TRAILING_NUM_RE: OnceLock<regex::Regex> = OnceLock::new();
+
+    let explicit_re = EXPLICIT_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)(?:第\s*([0-9一二三四五六七八九十两]+)\s*[季部期篇]|season\s*(\d+)|\bs(\d+)\b)").unwrap()
+    });
+    if let Some(cap) = explicit_re.captures(title) {
+        let raw = cap
+            .get(1)
+            .or_else(|| cap.get(2))
+            .or_else(|| cap.get(3))
+            .map(|m| m.as_str())
+            .unwrap_or("1");
+        if let Some(n) = parse_cn_num(raw) {
+            return n.max(1);
+        }
+    }
+
+    let zhi_re = ZHI_RE.get_or_init(|| {
+        regex::Regex::new(r"之\s*([二三四五六七八九十两])").unwrap()
+    });
+    if let Some(cap) = zhi_re.captures(title) {
+        if let Some(n) = cap.get(1).and_then(|m| parse_cn_num(m.as_str())) {
+            return n.max(1);
+        }
+    }
+
+    let roman_re = ROMAN_RE.get_or_init(|| {
+        regex::Regex::new(r"(Ⅱ|ⅱ|Ⅲ|ⅲ|Ⅳ|ⅳ|\b(?:II|III|IV)\b)").unwrap()
+    });
+    if let Some(cap) = roman_re.captures(title) {
+        return match cap.get(1).map(|m| m.as_str()).unwrap_or("") {
+            "Ⅱ" | "ⅱ" | "II" => 2,
+            "Ⅲ" | "ⅲ" | "III" => 3,
+            "Ⅳ" | "ⅳ" | "IV" => 4,
+            _ => 1,
+        };
+    }
+
+    let sequel_re = SEQUEL_RE.get_or_init(|| {
+        regex::Regex::new(r"(?:续集|下部|下篇)\s*$").unwrap()
+    });
+    if sequel_re.is_match(title.trim()) {
+        return 2;
+    }
+
+    // 剥除末尾括号标签与版本后缀后，识别独立末尾季号（如《师承家学，困厄自消2》→ 2）
+    let bracket_re = BRACKET_RE.get_or_init(|| {
+        regex::Regex::new(r"[\(（\[【][^\)）\]】]{1,20}[\)）\]】]").unwrap()
+    });
+    let version_re = VERSION_TAIL_RE.get_or_init(|| {
+        regex::Regex::new(r"\s*(短剧版|漫剧版|动态漫版|动漫版|真人版|新版|旧版|完整版|精编版|特别篇|番外篇?)\s*$").unwrap()
+    });
+    let mut cleaned = title
+        .trim()
+        .trim_matches(|c| matches!(c, '《' | '》' | '"' | '\'' | '“' | '”' | '‘' | '’'))
+        .to_string();
+    for _ in 0..3 {
+        let prev = cleaned.clone();
+        cleaned = bracket_re.replace_all(&cleaned, "").trim().to_string();
+        cleaned = version_re.replace_all(&cleaned, "").trim().to_string();
+        if cleaned == prev {
+            break;
+        }
+    }
+
+    let trailing_re = TRAILING_NUM_RE.get_or_init(|| {
+        regex::Regex::new(r"(?:\D|^)(\d{1,2})\s*$").unwrap()
+    });
+    if let Some(cap) = trailing_re.captures(&cleaned) {
+        if let Some(m) = cap.get(1) {
+            // 仅在 2..=20 范围内视为季号，避免将年份（如 1998/2025）等误判为季号
+            let before = &cleaned[..m.start()];
+            let prev_is_digit = before.chars().last().map(|c| c.is_ascii_digit()).unwrap_or(false);
+            if !prev_is_digit {
+                if let Ok(n) = m.as_str().parse::<u32>() {
+                    if (2..=20).contains(&n) {
+                        return n;
+                    }
+                }
+            }
+        }
+    }
+
+    1
+}
+
+fn extract_season_variant_hint(title: &str) -> Option<String> {
+    static BRACKET_RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = BRACKET_RE.get_or_init(|| regex::Regex::new(r"[\(（\[【]([^\)）\]】]{1,12})[\)）\]】]").unwrap());
+    if let Some(cap) = re.captures(title) {
+        let inner = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+        if !inner.is_empty() {
+            return Some(inner.to_string());
+        }
+    }
+    for kw in ["AI剧", "漫剧版", "动态漫", "漫剧", "动漫版", "真人版", "特别篇", "番外", "精编版", "完整版", "新版"] {
+        if title.contains(kw) {
+            return Some(kw.to_string());
+        }
+    }
+    None
+}
+
+fn finalize_season_labels(seasons: &mut Vec<SeasonItem>, require_distinct_seasons: bool) {
+    if seasons.len() <= 1 {
+        return;
+    }
+    seasons.sort_by_key(|s| (s.season_index, s.series_title.clone()));
+
+    let distinct_indices: std::collections::HashSet<u32> =
+        seasons.iter().map(|s| s.season_index).collect();
+    if require_distinct_seasons && distinct_indices.len() <= 1 {
+        seasons.clear();
+        return;
+    }
+
+    let mut counts: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+    for s in seasons.iter() {
+        *counts.entry(s.season_index).or_insert(0) += 1;
+    }
+
+    let mut used_labels: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for s in seasons.iter_mut() {
+        let base_label = if s.season_index > 0 {
+            format!("第 {} 季", s.season_index)
+        } else {
+            s.series_title.clone()
+        };
+        let is_dup = counts.get(&s.season_index).copied().unwrap_or(0) > 1;
+        let mut candidate = if is_dup {
+            if let Some(hint) = extract_season_variant_hint(&s.series_title) {
+                format!("{base_label} · {hint}")
+            } else if !s.series_title.trim().is_empty() {
+                s.series_title.trim().to_string()
+            } else {
+                base_label.clone()
+            }
+        } else {
+            base_label.clone()
+        };
+        if !used_labels.insert(candidate.clone()) {
+            let mut k = 2usize;
+            while used_labels.contains(&format!("{candidate} ({k})")) {
+                k += 1;
+            }
+            candidate = format!("{candidate} ({k})");
+            used_labels.insert(candidate.clone());
+        }
+        s.label = candidate;
     }
 }
 
@@ -2137,6 +2368,7 @@ pub async fn fetch_series_seasons(series_id: &str, series_title: &str) -> Result
                                         let s_idx = item
                                             .get("season_index")
                                             .and_then(|v| v.as_u64())
+                                            .filter(|&n| n > 0)
                                             .map(|n| n as u32)
                                             .unwrap_or_else(|| parse_season_num(&t));
                                         let cover = item
@@ -2160,8 +2392,10 @@ pub async fn fetch_series_seasons(series_id: &str, series_title: &str) -> Result
                             }
                         }
                         if seasons.len() > 1 {
-                            seasons.sort_by_key(|s| s.season_index);
-                            return Ok(seasons);
+                            finalize_season_labels(&mut seasons, false);
+                            if seasons.len() > 1 {
+                                return Ok(seasons);
+                            }
                         }
                     }
                 }
@@ -2202,7 +2436,10 @@ pub async fn fetch_series_seasons(series_id: &str, series_title: &str) -> Result
     if matched.len() <= 1 {
         return Ok(Vec::new());
     }
-    matched.sort_by_key(|s| (s.season_index, s.series_title.clone()));
+    finalize_season_labels(&mut matched, true);
+    if matched.len() <= 1 {
+        return Ok(Vec::new());
+    }
     Ok(matched)
 }
 
@@ -2483,6 +2720,257 @@ mod tests {
                 &res2.url[..res2.url.len().min(60)]
             );
             assert!(res2.url.starts_with("http://") || res2.url.starts_with("https://"));
+        }
+    }
+
+    #[test]
+    fn test_parse_season_num_and_finalize_labels() {
+        assert_eq!(parse_season_num("师承家学，困厄自消"), 1);
+        assert_eq!(parse_season_num("师承家学，困厄自消2"), 2);
+        assert_eq!(parse_season_num("师承家学，困厄自消 3"), 3);
+        assert_eq!(parse_season_num("史前传承，透视医王第三季"), 3);
+        assert_eq!(parse_season_num("大奉打更人第二部"), 2);
+        assert_eq!(parse_season_num("某某短剧Ⅱ"), 2);
+        assert_eq!(parse_season_num("某某短剧之三"), 3);
+        assert_eq!(parse_season_num("重生1998"), 1);
+        assert_eq!(parse_season_num("师承家学，困厄自消2（漫剧版）"), 2);
+
+        let mk = |id: &str, title: &str, idx: u32| SeasonItem {
+            current: false,
+            upcoming: false,
+            label: format!("第 {idx} 季"),
+            series_id: id.to_string(),
+            series_title: title.to_string(),
+            season_index: idx,
+            episode_count: 80,
+            cover: String::new(),
+        };
+
+        // 1) 正常多季：第 1 季 + 第 2 季
+        let mut s1 = vec![
+            mk("2", "师承家学，困厄自消2", parse_season_num("师承家学，困厄自消2")),
+            mk("1", "师承家学，困厄自消", parse_season_num("师承家学，困厄自消")),
+        ];
+        finalize_season_labels(&mut s1, true);
+        let labels1: Vec<&str> = s1.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels1, vec!["第 1 季", "第 2 季"]);
+
+        // 2) 搜索回退全是同季号翻拍：应清空避免两个「第 1 季」
+        let mut s2 = vec![
+            mk("1", "重生之王", 1),
+            mk("2", "重生之王（漫剧版）", 1),
+        ];
+        finalize_season_labels(&mut s2, true);
+        assert!(s2.is_empty());
+
+        // 3) 官方多季若存在同季号：标签必须可区分且无重复
+        let mut s3 = vec![
+            mk("1", "测试短剧", 1),
+            mk("2", "测试短剧（漫剧版）", 1),
+        ];
+        finalize_season_labels(&mut s3, false);
+        let labels3: Vec<&str> = s3.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels3.len(), 2);
+        assert_ne!(labels3[0], labels3[1]);
+        assert!(labels3.iter().any(|l| l.contains("漫剧版")));
+    }
+
+    #[test]
+    fn test_quality_selection_pref() {
+        let model = json!({
+            "video_list": [
+                {
+                    "codec_type": "bytevc1",
+                    "vwidth": 1080,
+                    "vheight": 1920,
+                    "definition": "1080p",
+                    "main_url": "https://example.com/1080.mp4"
+                },
+                {
+                    "codec_type": "h264",
+                    "vwidth": 720,
+                    "vheight": 1280,
+                    "definition": "720p",
+                    "main_url": "https://example.com/720.mp4"
+                },
+                {
+                    "codec_type": "bytevc1",
+                    "vwidth": 540,
+                    "vheight": 960,
+                    "definition": "540p",
+                    "main_url": "https://example.com/540.mp4"
+                },
+                {
+                    "codec_type": "h264",
+                    "vwidth": 360,
+                    "vheight": 640,
+                    "definition": "360p",
+                    "main_url": "https://example.com/360.mp4"
+                }
+            ]
+        });
+
+        let pick = |target: &str, allow_lower: bool| {
+            pick_video_from_model_with_pref(
+                &model,
+                "123",
+                &QualityPref {
+                    target: target.to_string(),
+                    allow_lower,
+                },
+            )
+        };
+
+        let r_auto = pick("auto", true).unwrap().unwrap();
+        assert_eq!(r_auto.quality_label, "1080p");
+        assert_eq!(r_auto.codec, "hevc");
+
+        let r_1080 = pick("1080p", true).unwrap().unwrap();
+        assert_eq!(r_1080.quality_label, "1080p");
+
+        let r_720 = pick("720p", true).unwrap().unwrap();
+        assert_eq!(r_720.quality_label, "720p");
+
+        let r_540 = pick("540p", true).unwrap().unwrap();
+        assert_eq!(r_540.quality_label, "540p");
+
+        let r_480 = pick("480p", true).unwrap().unwrap();
+        assert_eq!(r_480.quality_label, "360p");
+
+        let r_360 = pick("360p", true).unwrap().unwrap();
+        assert_eq!(r_360.quality_label, "360p");
+
+        // 严格模式：不存在 1080p 时应返回 STRICT_QUALITY
+        let model_720_only = json!({
+            "video_list": [
+                {
+                    "codec_type": "h264",
+                    "vwidth": 720,
+                    "vheight": 1280,
+                    "definition": "720p",
+                    "main_url": "https://example.com/720.mp4"
+                }
+            ]
+        });
+        let err = pick_video_from_model_with_pref(
+            &model_720_only,
+            "123",
+            &QualityPref {
+                target: "1080p".to_string(),
+                allow_lower: false,
+            },
+        )
+        .unwrap_err();
+        assert!(err.starts_with("STRICT_QUALITY:"));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn test_real_quality_ladder() {
+        let br = crate::hongguo::browse_list("hot-drama", "", 1)
+            .await
+            .expect("browse_list 失败");
+        let first = br.results.first().expect("榜单为空");
+        let detail = fetch_app_episode_list(&first.series_id)
+            .await
+            .expect("fetch_app_episode_list 失败");
+        let ep1 = &detail.episodes[0];
+        println!("实测剧集: {} ({}) 第 {} 集 vid={}", detail.series_title, detail.series_id, ep1.index, ep1.vid);
+
+        // 直接打印原始 v5-single(reading) 返回的 video_list 与 fallback_api(codec_type=1/0) 档位
+        let identity = get_device_identity().await.expect("identity");
+        let profile = identity.profile;
+        let video_ua = build_app_ua(&profile, "73932", true);
+        let payload = serde_json::to_vec(&json!({
+            "video_id": ep1.vid,
+            "video_id_type": 0,
+            "device_level": 4,
+            "need_all_video_definition": true,
+            "need_mp4_align": false,
+            "use_os_player": false,
+            "video_platform": 1024,
+            "source": 4,
+            "from_video_id": ""
+        })).unwrap();
+        let body = gzip_bytes(&payload).unwrap();
+        let base_pairs = build_v5_common_pairs(&identity, "74732", "7.4.7.32");
+        let base_url = format!("https://reading.snssdk.com{VIDEO_MODEL_V1_PATH}");
+        let signed = sign_playback_v5(&base_url, &base_pairs, Some(&body), &profile, DEFAULT_FIELD21).unwrap();
+        let mut req = playback_client()
+            .post(&signed.url)
+            .header("User-Agent", &video_ua)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json; charset=utf-8")
+            .header("Content-Encoding", "gzip")
+            .header("x-khronos", signed.khronos)
+            .header("x-helios", signed.helios)
+            .header("x-medusa", signed.medusa);
+        if let Some(stub) = signed.ss_stub {
+            req = req.header("x-ss-stub", stub);
+        }
+        let outer: Value = req.body(body).send().await.unwrap().json().await.unwrap();
+        let model_obj: Option<Value> = match outer.pointer("/data/video_model") {
+            Some(Value::String(s)) => serde_json::from_str(s).ok(),
+            Some(v) => Some(v.clone()),
+            None => None,
+        };
+        let dump_list = |tag: &str, m: &Value| {
+            let mut summary = Vec::new();
+            if let Some(vl) = m.get("video_list") {
+                let iter: Vec<&Value> = if let Some(a) = vl.as_array() {
+                    a.iter().collect()
+                } else if let Some(o) = vl.as_object() {
+                    o.values().collect()
+                } else {
+                    vec![]
+                };
+                for item in iter {
+                    let codec = item.get("codec_type").or_else(|| item.pointer("/video_meta/codec_type")).and_then(|v| v.as_str()).unwrap_or("?");
+                    let def = item.get("definition").or_else(|| item.pointer("/video_meta/definition")).and_then(|v| v.as_str()).unwrap_or("?");
+                    let w = item.get("vwidth").or_else(|| item.get("width")).and_then(|v| v.as_u64()).unwrap_or(0);
+                    let h = item.get("vheight").or_else(|| item.get("height")).and_then(|v| v.as_u64()).unwrap_or(0);
+                    let enc = item.get("spade_a").or_else(|| item.pointer("/encrypt_info/spade_a")).is_some();
+                    summary.push(format!("{def}({w}x{h},{codec},enc={enc})"));
+                }
+            }
+            println!("  [{tag}] {:?}", summary);
+        };
+        if let Some(ref m) = model_obj {
+            dump_list("inline", m);
+            if let Some(fb) = m.get("fallback_api").and_then(extract_fallback_url) {
+                for (name, params) in [
+                    ("fb:codec_type=1", vec![("codec_type", "1")]),
+                    ("fb:codec_type=0", vec![("codec_type", "0"), ("force_codec", "h264")]),
+                ] {
+                    if let Some(u) = replace_query_params(&fb, &params) {
+                        if let Ok(r) = playback_client().get(&u).header("User-Agent", &video_ua).send().await {
+                            if let Ok(j) = r.json::<Value>().await {
+                                if let Some(info) = j.pointer("/video_info/data") {
+                                    dump_list(name, info);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for target in ["auto", "1080p", "720p", "540p", "360p"] {
+            let t0 = std::time::Instant::now();
+            let pref = QualityPref {
+                target: target.to_string(),
+                allow_lower: true,
+            };
+            let res = fetch_app_play_url_with_pref(&ep1.vid, &pref).await.expect("fetch failed");
+            println!(
+                "  选档 {target:5} -> {}ms | {}x{} | label={} | def={} | codec={}",
+                t0.elapsed().as_millis(),
+                res.width,
+                res.height,
+                res.quality_label,
+                res.definition,
+                res.codec
+            );
         }
     }
 }

@@ -1,13 +1,13 @@
 {
-  "version": "1.0.8",
-  "published_at": "2026-12-25T06:35:00+08:00",
-  "notes": "1. 修复播放出错与拉取直链变慢：新增纯 Rust Android V5 播放签名模块（x-medusa / x-helios / x-khronos），升级并发竞速与首选路线记忆，真网单集取链缩短至 370–840ms。\n2. 内置轻量 DLNA / UPnP 投屏协议栈：支持局域网电视/盒子 SSDP 自动发现、加密片源/本地文件/远程直链一键投屏、SOAP 播放控制（播放/暂停/快进退/上下集/进度同步/播完自动连播下一集）。\n3. Android 全屏防失焦与平板后台独立运行：完善全面屏刘海适配与失焦重隐系统栏；支持返回桌面自动画中画（PiP）小窗、手动小窗按钮与 DLNA 前台保活服务（MulticastLock + WakeLock），返回桌面打开其他 App 互不干扰。\n4. 文档与声明完善：补充隐私声明、GPL-3.0 开源规则及开源项目致谢。",
-  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v1.0.8",
-  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.8/hongguo_1.0.8_win-x64.exe",
+  "version": "1.0.9",
+  "published_at": "2026-12-25T15:55:00+08:00",
+  "notes": "1. 修复 1080P 获取与画质切换无效：重写清晰度选流与 fallback_api 升级逻辑，真网实测 1080P / 720P / 540P / 360P 全部精确命中；解密缓存按画质与编码独立分桶。\n2. 修复播放页多季全都显示「第 1 季」：增强季号解析（支持末尾数字、第X部/期/篇、之X、罗马数字等），过滤同季号翻拍剧并区分重复标签。\n3. 优化 Android TV 模式与控制条体验：原生 ExoPlayer 控制条默认隐藏、连播不重复弹出、操作后 3 秒强制自动收起；手机/平板手动体验 TV 模式默认直接页内播放，解码报错自动切换硬解。\n4. 全平台图标统一为应用内 Logo：重绘并同步 Windows / macOS / Linux / Android（含自适应图标与 TV Banner）/ iOS / 网页 Favicon。\n5. CI 优化：解耦 build-ios 对 build-tauri 的依赖，避免重跑桌面端时连带触发 iOS 构建。",
+  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v1.0.9",
+  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.9/hongguo_1.0.9_win-x64.exe",
   "windows_mirrors": [
-    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.8/hongguo_1.0.8_win-x64.exe",
-    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.8/hongguo_1.0.8_win-x64.exe",
-    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.8/hongguo_1.0.8_win-x64.exe"
+    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.9/hongguo_1.0.9_win-x64.exe",
+    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.9/hongguo_1.0.9_win-x64.exe",
+    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.9/hongguo_1.0.9_win-x64.exe"
   ],
   "windows_sha256": ""
 }

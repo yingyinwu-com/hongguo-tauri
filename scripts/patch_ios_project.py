@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import plistlib
 import re
+import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 IOS_GEN = ROOT / "src-tauri" / "gen" / "apple"
+IOS_ICONS_SRC = ROOT / "src-tauri" / "icons" / "ios"
 
 
 def patch_plist(plist_path: Path) -> None:
@@ -80,6 +82,26 @@ def patch_pbxproj(pbxproj_path: Path) -> None:
     print(f"Patched unsigned build settings in: {pbxproj_path}")
 
 
+def sync_ios_icons() -> None:
+    if not IOS_ICONS_SRC.exists():
+        print(f"Skipping iOS icon sync: {IOS_ICONS_SRC} not found")
+        return
+    iconsets = list(IOS_GEN.rglob("AppIcon.appiconset"))
+    if not iconsets:
+        print(f"Skipping iOS icon sync: AppIcon.appiconset not found in {IOS_GEN}")
+        return
+    src_files = {p.name: p for p in IOS_ICONS_SRC.glob("*.png")}
+    copied = 0
+    for iconset in iconsets:
+        for name, src_path in src_files.items():
+            dst = iconset / name
+            if dst.exists():
+                shutil.copy2(src_path, dst)
+                copied += 1
+        print(f"Synced iOS AppIcon images into: {iconset}")
+    print(f"Total iOS icon files synced: {copied}")
+
+
 def main() -> None:
     if not IOS_GEN.exists():
         raise FileNotFoundError(f"iOS project directory not found: {IOS_GEN}")
@@ -95,6 +117,8 @@ def main() -> None:
     pbxprojs = list(IOS_GEN.rglob("project.pbxproj"))
     for pbx in pbxprojs:
         patch_pbxproj(pbx)
+
+    sync_ios_icons()
 
 
 if __name__ == "__main__":

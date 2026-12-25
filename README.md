@@ -66,7 +66,7 @@
 
 ## 下载使用
 
-前往本仓库 **[Releases 发布页](https://github.com/yingyinwu-com/hongguo-tauri/releases/latest)** 获取最新版本（当前 `v1.0.8`）：
+前往本仓库 **[Releases 发布页](https://github.com/yingyinwu-com/hongguo-tauri/releases/latest)** 获取最新版本（当前 `v1.0.9`）：
 
 - **Windows**：
   - `hongguo_<版本>_win-x64.exe`：精简绿色便携版（免安装，约 5.8 MB，支持应用内热更新）。
@@ -78,7 +78,15 @@
 - **Android (ARM64 / ARMv7)**：手机 / 平板 / 新 TV 下载 `hongguo_<版本>_android-arm64.apk`；老旧电视盒子 / 32 位旧手机下载 `hongguo_<版本>_android-arm32.apk`。
 - **iOS (ARM64)**：下载 `hongguo_<版本>_ios-unsigned.ipa`（无签名 IPA，需使用巨魔或自签工具安装）。
 
-## 最近更新（v1.0.8）
+## 最近更新（v1.0.9）
+
+- **修复 1080P 获取与画质切换无效**：重写清晰度选流与 `fallback_api` 升级逻辑，`auto` 清晰度第一优先、手动切档精确命中（`1080P` / `720P` / `540P` / `360P`）；解密缓存按画质与编码独立命名；修复预取未传画质参数。
+- **修复播放页多季全都显示「第 1 季」**：增强季号解析（支持末尾数字、第X部/期/篇、之X、罗马数字等），过滤同季号翻拍剧并区分重复标签。
+- **优化 Android TV 模式与控制条体验**：原生 ExoPlayer 控制条默认隐藏、连播不重复弹出、按键/触摸操作后 3 秒强制自动收起；手机/平板手动体验 TV 模式默认直接页内播放，解码报错自动无缝切换硬解并保留「原生硬解」按钮。
+- **全平台图标统一为应用内 Logo**：重绘并同步 Windows / macOS / Linux / Android（含自适应图标与 TV Banner）/ iOS / 网页 Favicon。
+- **CI 流程优化**：解耦 `build-ios` 对 `build-tauri` 的依赖，避免重跑桌面端任务时连带触发 iOS 构建。
+
+## 历史更新（v1.0.8）
 
 - **修复播放出错与拉取直链变慢**：新增纯 Rust Android V5 播放签名模块（`x-medusa` / `x-helios` / `x-khronos`），配合并发竞速与首选路线记忆，解决旧签名触发 `HTTP 200 + 0B` 空响应及串行拖慢问题。
 - **内置轻量 DLNA / UPnP 投屏**：播放器顶栏新增「投屏」按钮，支持局域网电视/盒子自动发现、加密片源实时解密局域网代理投屏、遥控播放/暂停/快进退/上下集与播完自动连播下一集。

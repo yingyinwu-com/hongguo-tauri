@@ -70,6 +70,7 @@ export function openNativePlayer({
   fitMode = 'contain',
   hasPrev = false,
   hasNext = false,
+  hideControls = true,
 }) {
   if (!isNativePlayerAvailable() || !url) return false;
   try {
@@ -81,7 +82,8 @@ export function openNativePlayer({
       Math.min(3, Math.max(0.75, Number(speed) || 1)),
       fitMode === 'cover' ? 'cover' : 'contain',
       Boolean(hasPrev),
-      Boolean(hasNext)
+      Boolean(hasNext),
+      Boolean(hideControls)
     );
     return true;
   } catch {

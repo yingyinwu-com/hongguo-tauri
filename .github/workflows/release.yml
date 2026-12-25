@@ -288,8 +288,7 @@ jobs:
           if-no-files-found: error
 
   build-ios:
-    needs: [build-tauri]
-    if: always() && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.platform == 'ios' || github.event.inputs.platform == 'all')))
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.platform == 'ios' || github.event.inputs.platform == 'all'))
     runs-on: macos-latest
     timeout-minutes: 45
     steps:

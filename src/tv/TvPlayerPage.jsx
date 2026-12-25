@@ -30,6 +30,7 @@ import {
   saveWatchProgress,
 } from '../lib/storage';
 import {
+  isAndroidTvNative,
   isNativePlayerAvailable,
   openNativePlayer,
   subscribeNativePlayerEvent,
@@ -58,7 +59,10 @@ export default function TvPlayerPage({
   onSwitchDrama,
   onBack,
 }) {
-  const nativeMode = isNativePlayerAvailable();
+  const nativeAvailable = isNativePlayerAvailable();
+  const isRealTv = isAndroidTvNative();
+  // 仅真正 Android TV 盒子默认直接走全屏原生 ExoPlayer；手机/平板手动切 TV 模式默认页内 <video> 播放
+  const nativeMode = nativeAvailable && isRealTv;
 
   const [detail, setDetail] = useState(null);
   const [loadingDetail, setLoadingDetail] = useState(true);
@@ -113,8 +117,8 @@ export default function TvPlayerPage({
   );
 
   const launchNative = useCallback(
-    (url, dObj, epObj, seekSec = 0) => {
-      if (!nativeMode || !url || !dObj || !epObj) return false;
+    (url, dObj, epObj, seekSec = 0, force = false) => {
+      if (!nativeAvailable || (!nativeMode && !force) || !url || !dObj || !epObj) return false;
       const idx = dObj.episodes?.findIndex((e) => e.vid === epObj.vid) ?? -1;
       const hasPrev = idx > 0;
       const hasNext = idx >= 0 && dObj.episodes ? idx < dObj.episodes.length - 1 : false;
@@ -127,9 +131,10 @@ export default function TvPlayerPage({
         fitMode,
         hasPrev,
         hasNext,
+        hideControls: true,
       });
     },
-    [nativeMode, drama.series_title, speed, fitMode]
+    [nativeAvailable, nativeMode, drama.series_title, speed, fitMode]
   );
 
   const loadEpisode = useCallback(
@@ -320,9 +325,9 @@ export default function TvPlayerPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drama.series_id, drama.episode_index]);
 
-  // 订阅 Android 原生 ExoPlayer 返回事件
+  // 订阅 Android 原生 ExoPlayer 返回事件（包括手机/平板报错兜底或手动开启原生硬解）
   useEffect(() => {
-    if (!nativeMode) return undefined;
+    if (!nativeAvailable) return undefined;
     return subscribeNativePlayerEvent((evt) => {
       if (!evt || !detail || !currentEp) return;
       const pos = Number(evt.positionSec) || 0;
@@ -363,7 +368,7 @@ export default function TvPlayerPage({
         requestAnimationFrame(() => focusFirstIn(pageRef.current));
       }
     });
-  }, [nativeMode, detail, currentEp, drama, loadEpisode, handleEndedOrNextDrama]);
+  }, [nativeAvailable, detail, currentEp, drama, loadEpisode, handleEndedOrNextDrama]);
 
   // 同步预览模式 <video> 倍速
   useEffect(() => {
@@ -601,6 +606,13 @@ export default function TvPlayerPage({
               }}
               onTimeUpdate={handleTimeUpdate}
               onEnded={handleEndedOrNextDrama}
+              onError={() => {
+                if (nativeAvailable && playUrl && detail && currentEp) {
+                  showToast('正在自动切换原生硬解播放');
+                  videoRef.current?.pause();
+                  launchNative(playUrl, detail, currentEp, videoRef.current?.currentTime || curTime || 0, true);
+                }
+              }}
               className={`relative z-10 h-full w-full ${fitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
             />
           ) : (
@@ -723,6 +735,22 @@ export default function TvPlayerPage({
             <Gauge className="h-5 w-5 text-emerald-300" />
             倍速：{speed}x
           </button>
+
+          {!nativeMode && nativeAvailable && (
+            <button
+              type="button"
+              data-tv-focusable="true"
+              disabled={!playUrl || !detail || !currentEp}
+              onClick={() => {
+                videoRef.current?.pause();
+                launchNative(playUrl, detail, currentEp, videoRef.current?.currentTime || curTime || 0, true);
+              }}
+              className="tv-focusable inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-5 text-[15px] font-semibold text-emerald-200 disabled:opacity-35"
+            >
+              <Tv className="h-5 w-5 text-emerald-300" />
+              原生硬解
+            </button>
+          )}
 
           {!nativeMode && (
             <button

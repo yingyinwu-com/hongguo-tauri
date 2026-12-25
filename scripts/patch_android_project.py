@@ -38,6 +38,8 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Rational
 import android.util.TypedValue
 import android.view.Gravity
@@ -88,6 +90,10 @@ class NativePlayerActivity : AppCompatActivity() {
     private var resultSent: Boolean = false
     private var videoWidth: Int = 16
     private var videoHeight: Int = 9
+    private var hideControlsInitially: Boolean = true
+    private var initialHideDone: Boolean = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val autoHideRunnable = Runnable { hideAllControls() }
     private val speeds = floatArrayOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f)
 
     private fun detectAndroidTv(): Boolean {
@@ -113,6 +119,7 @@ class NativePlayerActivity : AppCompatActivity() {
         hasPrev = intent.getBooleanExtra(EXTRA_HAS_PREV, false)
         hasNext = intent.getBooleanExtra(EXTRA_HAS_NEXT, false)
         isTvDevice = intent.getBooleanExtra(EXTRA_IS_TV, false) || detectAndroidTv()
+        hideControlsInitially = intent.getBooleanExtra(EXTRA_HIDE_CONTROLS, true)
 
         if (isTvDevice) {
             isLandscape = true
@@ -131,7 +138,9 @@ class NativePlayerActivity : AppCompatActivity() {
         playerView = PlayerView(this).apply {
             setBackgroundColor(Color.BLACK)
             useController = true
+            controllerAutoShow = false
             controllerShowTimeoutMs = 3000
+            controllerHideOnTouch = true
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
             resizeMode = if (fitMode == "cover") {
                 AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -139,7 +148,14 @@ class NativePlayerActivity : AppCompatActivity() {
                 AspectRatioFrameLayout.RESIZE_MODE_FIT
             }
             setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
-                topBar.visibility = visibility
+                if (visibility == View.VISIBLE) {
+                    topBar.visibility = View.VISIBLE
+                    mainHandler.removeCallbacks(autoHideRunnable)
+                    mainHandler.postDelayed(autoHideRunnable, 3000L)
+                } else {
+                    mainHandler.removeCallbacks(autoHideRunnable)
+                    topBar.visibility = View.GONE
+                }
             })
         }
         root.addView(
@@ -158,7 +174,9 @@ class NativePlayerActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER)
         )
 
-        topBar = buildTopBar(title, subtitle, hasPrev, hasNext)
+        topBar = buildTopBar(title, subtitle, hasPrev, hasNext).apply {
+            visibility = View.GONE
+        }
         root.addView(
             topBar,
             FrameLayout.LayoutParams(
@@ -169,7 +187,25 @@ class NativePlayerActivity : AppCompatActivity() {
         )
 
         setContentView(root)
+        if (hideControlsInitially) {
+            hideAllControls()
+        }
         initPlayer(currentUrl, startPosMs)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun hideAllControls() {
+        mainHandler.removeCallbacks(autoHideRunnable)
+        playerView.hideController()
+        topBar.visibility = View.GONE
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun showControlsTemporarily() {
+        mainHandler.removeCallbacks(autoHideRunnable)
+        playerView.showController()
+        topBar.visibility = View.VISIBLE
+        mainHandler.postDelayed(autoHideRunnable, 3000L)
     }
 
     private fun buildTopBar(
@@ -346,7 +382,13 @@ class NativePlayerActivity : AppCompatActivity() {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
                     Player.STATE_BUFFERING -> loadingView.visibility = View.VISIBLE
-                    Player.STATE_READY -> loadingView.visibility = View.GONE
+                    Player.STATE_READY -> {
+                        loadingView.visibility = View.GONE
+                        if (hideControlsInitially && !initialHideDone) {
+                            initialHideDone = true
+                            hideAllControls()
+                        }
+                    }
                     Player.STATE_ENDED -> finishWithAction("ended")
                     Player.STATE_IDLE -> Unit
                 }
@@ -495,7 +537,7 @@ class NativePlayerActivity : AppCompatActivity() {
                         exo.play()
                         Toast.makeText(this, "继续播放", Toast.LENGTH_SHORT).show()
                     }
-                    playerView.showController()
+                    showControlsTemporarily()
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT,
@@ -503,7 +545,7 @@ class NativePlayerActivity : AppCompatActivity() {
                     val exo = player ?: return super.dispatchKeyEvent(event)
                     val target = (exo.currentPosition - 10_000L).coerceAtLeast(0L)
                     exo.seekTo(target)
-                    playerView.showController()
+                    showControlsTemporarily()
                     Toast.makeText(this, "快退 10 秒", Toast.LENGTH_SHORT).show()
                     return true
                 }
@@ -514,7 +556,7 @@ class NativePlayerActivity : AppCompatActivity() {
                     val rawTarget = exo.currentPosition + 10_000L
                     val target = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
                     exo.seekTo(target)
-                    playerView.showController()
+                    showControlsTemporarily()
                     Toast.makeText(this, "快进 10 秒", Toast.LENGTH_SHORT).show()
                     return true
                 }
@@ -542,13 +584,13 @@ class NativePlayerActivity : AppCompatActivity() {
                 KeyEvent.KEYCODE_INFO,
                 KeyEvent.KEYCODE_PROG_YELLOW -> {
                     cycleSpeed()
-                    playerView.showController()
+                    showControlsTemporarily()
                     return true
                 }
                 KeyEvent.KEYCODE_0,
                 KeyEvent.KEYCODE_PROG_BLUE -> {
                     toggleFitMode()
-                    playerView.showController()
+                    showControlsTemporarily()
                     Toast.makeText(this, if (fitMode == "cover") "画面：铺满" else "画面：适应", Toast.LENGTH_SHORT).show()
                     return true
                 }
@@ -593,6 +635,7 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(autoHideRunnable)
         super.onDestroy()
         player?.release()
         player = null
@@ -616,6 +659,7 @@ class NativePlayerActivity : AppCompatActivity() {
         const val EXTRA_HAS_PREV = "has_prev"
         const val EXTRA_HAS_NEXT = "has_next"
         const val EXTRA_IS_TV = "is_tv"
+        const val EXTRA_HIDE_CONTROLS = "hide_controls"
 
         const val EXTRA_ACTION = "result_action"
         const val EXTRA_POSITION_MS = "result_position_ms"
@@ -730,7 +774,7 @@ class DlnaCastService : Service() {
         val openPending = PendingIntent.getActivity(this, 0, openIntent, piFlags)
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(applicationInfo.icon)
             .setContentTitle("正在投屏至 $deviceName")
             .setContentText("$title · 返回桌面打开其他 App 互不干扰")
             .setOngoing(true)
@@ -822,7 +866,8 @@ class MainActivity : TauriActivity() {
         speed: Float,
         fitMode: String,
         hasPrev: Boolean,
-        hasNext: Boolean
+        hasNext: Boolean,
+        hideControls: Boolean = true
     ) {
         runOnUiThread {
             val intent = Intent(this, NativePlayerActivity::class.java).apply {
@@ -835,6 +880,7 @@ class MainActivity : TauriActivity() {
                 putExtra(NativePlayerActivity.EXTRA_HAS_PREV, hasPrev)
                 putExtra(NativePlayerActivity.EXTRA_HAS_NEXT, hasNext)
                 putExtra(NativePlayerActivity.EXTRA_IS_TV, isAndroidTv())
+                putExtra(NativePlayerActivity.EXTRA_HIDE_CONTROLS, hideControls)
             }
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQ_NATIVE_PLAYER)
@@ -950,9 +996,24 @@ class MainActivity : TauriActivity() {
             speed: Float,
             fitMode: String,
             hasPrev: Boolean,
+            hasNext: Boolean,
+            hideControls: Boolean
+        ) {
+            activity.launchNativePlayer(url, title, subtitle, startPosMs, speed, fitMode, hasPrev, hasNext, hideControls)
+        }
+
+        @JavascriptInterface
+        fun play(
+            url: String,
+            title: String,
+            subtitle: String,
+            startPosMs: Long,
+            speed: Float,
+            fitMode: String,
+            hasPrev: Boolean,
             hasNext: Boolean
         ) {
-            activity.launchNativePlayer(url, title, subtitle, startPosMs, speed, fitMode, hasPrev, hasNext)
+            activity.launchNativePlayer(url, title, subtitle, startPosMs, speed, fitMode, hasPrev, hasNext, true)
         }
 
         @JavascriptInterface
@@ -1062,14 +1123,19 @@ def patch_manifest() -> None:
         )
         print("已注入 android:networkSecurityConfig")
 
+    tv_banner_exists = (ROOT / "src-tauri" / "icons" / "android" / "drawable-xhdpi" / "tv_banner.png").exists()
+    banner_ref = "@drawable/tv_banner" if tv_banner_exists else "@mipmap/ic_launcher"
     if "android:banner=" not in xml:
         xml = re.sub(
             r"<application\b",
-            '<application android:banner="@mipmap/ic_launcher"',
+            f'<application android:banner="{banner_ref}"',
             xml,
             count=1,
         )
-        print("已注入 android:banner=@mipmap/ic_launcher")
+        print(f"已注入 android:banner={banner_ref}")
+    elif tv_banner_exists and 'android:banner="@mipmap/ic_launcher"' in xml:
+        xml = xml.replace('android:banner="@mipmap/ic_launcher"', 'android:banner="@drawable/tv_banner"', 1)
+        print("已将 android:banner 更新为 @drawable/tv_banner")
 
     if "android.intent.category.LEANBACK_LAUNCHER" not in xml:
         def _add_leanback_category(match: re.Match[str]) -> str:
@@ -1166,10 +1232,30 @@ def write_kotlin_sources() -> None:
     print(f"已写入 {native_path.name}、{dlna_svc_path.name} 与更新 {main_path.name}（package={pkg}）")
 
 
+def sync_android_icons() -> None:
+    import shutil
+    src_root = ROOT / "src-tauri" / "icons" / "android"
+    dst_root = APP_DIR / "src" / "main" / "res"
+    if not src_root.exists():
+        print(f"跳过 Android 图标同步：未找到 {src_root}")
+        return
+    copied = 0
+    for src_file in src_root.rglob("*"):
+        if not src_file.is_file():
+            continue
+        rel = src_file.relative_to(src_root)
+        dst_file = dst_root / rel
+        dst_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_file, dst_file)
+        copied += 1
+    print(f"已同步 {copied} 个 Android 图标/Banner/自适应资源到 {dst_root}")
+
+
 def main() -> int:
     if not ANDROID_DIR.exists():
         print(f"错误：未找到 Android 工程目录 {ANDROID_DIR}", file=sys.stderr)
         return 1
+    sync_android_icons()
     write_network_security_config()
     patch_manifest()
     patch_gradle()
