@@ -41,6 +41,7 @@ import DlnaCastModal from '../components/DlnaCastModal.jsx';
 import {
   isNativePlayerAvailable,
   openNativePlayer,
+  setAndroidImmersiveFullscreen,
   startAndroidCastKeepAlive,
   stopAndroidCastKeepAlive,
   subscribeNativePlayerEvent,
@@ -213,7 +214,7 @@ export default function PlayerModal({
 
   const scheduleHideControls = useCallback(() => {
     clearHideControlsTimer();
-    if (!effectiveFullscreen || cleanScreen || minimized || hoveringControlsRef.current) return;
+    if ((!effectiveFullscreen && !cleanScreen) || minimized || hoveringControlsRef.current) return;
     hideControlsTimerRef.current = setTimeout(() => {
       if (!hoveringControlsRef.current) {
         setControlsVisible(false);
@@ -282,13 +283,30 @@ export default function PlayerModal({
   }, [scheduleHideControls, clearHideControlsTimer]);
 
   useEffect(() => {
-    if (!effectiveFullscreen) {
+    setAndroidImmersiveFullscreen(effectiveFullscreen);
+    if (!effectiveFullscreen && !cleanScreen) {
       setControlsVisible(true);
       clearHideControlsTimer();
-    } else if (!cleanScreen && !minimized) {
+    } else if (!minimized) {
+      setControlsVisible(true);
       scheduleHideControls();
     }
   }, [effectiveFullscreen, cleanScreen, minimized, scheduleHideControls, clearHideControlsTimer]);
+
+  // 组件卸载时显式恢复系统栏并释放 <video> 解码器管线，杜绝安卓反复播放返回后白屏
+  useEffect(() => {
+    return () => {
+      setAndroidImmersiveFullscreen(false);
+      const v = videoRef.current;
+      if (v) {
+        try {
+          v.pause();
+          v.removeAttribute('src');
+          v.load();
+        } catch {}
+      }
+    };
+  }, []);
 
   const currentEpIndex = useMemo(() => {
     if (!detail?.episodes?.length || !currentEp) return -1;
@@ -1436,16 +1454,16 @@ export default function PlayerModal({
         <div
           ref={stageRef}
           onMouseMove={() => {
-            if (effectiveFullscreen && !cleanScreen && !minimized) revealControls();
+            if ((effectiveFullscreen || cleanScreen) && !minimized) revealControls();
           }}
           onPointerDown={() => {
-            if (effectiveFullscreen && !cleanScreen && !minimized) revealControls();
+            if ((effectiveFullscreen || cleanScreen) && !minimized) revealControls();
           }}
           onContextMenu={(e) => {
             if (minimized) return;
             e.preventDefault();
             e.stopPropagation();
-            if (effectiveFullscreen && !cleanScreen) revealControls();
+            if (effectiveFullscreen || cleanScreen) revealControls();
             setVideoMenu({ x: e.clientX, y: e.clientY });
           }}
           className={`flex flex-col overflow-hidden bg-zinc-950 ${
@@ -1614,8 +1632,22 @@ export default function PlayerModal({
           {cleanScreen && !minimized && (
             <button
               type="button"
-              onClick={() => setCleanScreen(false)}
-              className="absolute right-3 top-3 z-40 inline-flex h-8 items-center gap-1.5 rounded-full border border-white/15 bg-black/65 px-3 text-[11px] text-white/90 opacity-60 backdrop-blur-md transition-opacity hover:bg-black/85 hover:opacity-100"
+              onClick={() => {
+                setCleanScreen(false);
+                setControlsVisible(true);
+              }}
+              onMouseEnter={() => {
+                hoveringControlsRef.current = true;
+                setControlsVisible(true);
+                clearHideControlsTimer();
+              }}
+              onMouseLeave={() => {
+                hoveringControlsRef.current = false;
+                scheduleHideControls();
+              }}
+              className={`absolute right-3 top-3 z-40 inline-flex h-8 items-center gap-1.5 rounded-full border border-white/15 bg-black/65 px-3 text-[11px] text-white/90 backdrop-blur-md transition-opacity duration-300 hover:bg-black/85 hover:opacity-100 ${
+                controlsVisible ? 'pointer-events-auto opacity-85' : 'pointer-events-none opacity-0'
+              }`}
               title="退出清屏 (H)"
             >
               <Eye className="h-3.5 w-3.5" />
@@ -1725,7 +1757,7 @@ export default function PlayerModal({
                   togglePlayPause();
                   return;
                 }
-                if (effectiveFullscreen && !cleanScreen) revealControls();
+                if (effectiveFullscreen || cleanScreen) revealControls();
                 if (clickPlayTimerRef.current) clearTimeout(clickPlayTimerRef.current);
                 clickPlayTimerRef.current = setTimeout(() => {
                   clickPlayTimerRef.current = null;

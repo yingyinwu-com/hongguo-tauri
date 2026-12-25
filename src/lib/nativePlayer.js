@@ -53,12 +53,21 @@ export function setManualTvMode(enabled) {
     } else {
       window.localStorage.removeItem(TV_MODE_KEY);
     }
-    const url = new URL(window.location.href);
-    url.searchParams.delete('tv');
-    window.location.replace(url.toString());
+    // 无刷新内存态切换，避免 Android WebView 反复 location.replace/reload 导致白屏
+    const next = isTvMode();
+    window.dispatchEvent(new CustomEvent('hg-tv-mode-change', { detail: next }));
   } catch {
-    window.location.reload();
+    try {
+      window.dispatchEvent(new CustomEvent('hg-tv-mode-change', { detail: Boolean(enabled) }));
+    } catch {}
   }
+}
+
+export function setAndroidImmersiveFullscreen(enabled) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.HongguoNativePlayer?.setImmersiveFullscreen?.(Boolean(enabled));
+  } catch {}
 }
 
 export function openNativePlayer({

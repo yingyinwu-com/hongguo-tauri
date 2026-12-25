@@ -157,6 +157,27 @@ class NativePlayerActivity : AppCompatActivity() {
                     topBar.visibility = View.GONE
                 }
             })
+            var downX = 0f
+            var downY = 0f
+            var downAt = 0L
+            setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        downX = ev.x
+                        downY = ev.y
+                        downAt = System.currentTimeMillis()
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        val moved = kotlin.math.hypot((ev.x - downX).toDouble(), (ev.y - downY).toDouble())
+                        val dt = System.currentTimeMillis() - downAt
+                        if (moved < dp(18).toDouble() && dt < 400L) {
+                            toggleControls()
+                            return@setOnTouchListener true
+                        }
+                    }
+                }
+                false
+            }
         }
         root.addView(
             playerView,
@@ -187,6 +208,7 @@ class NativePlayerActivity : AppCompatActivity() {
         )
 
         setContentView(root)
+        root.post { hideSystemBars() }
         if (hideControlsInitially) {
             hideAllControls()
         }
@@ -206,6 +228,15 @@ class NativePlayerActivity : AppCompatActivity() {
         playerView.showController()
         topBar.visibility = View.VISIBLE
         mainHandler.postDelayed(autoHideRunnable, 3000L)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun toggleControls() {
+        if (playerView.isControllerFullyVisible || topBar.visibility == View.VISIBLE) {
+            hideAllControls()
+        } else {
+            showControlsTemporarily()
+        }
     }
 
     private fun buildTopBar(
@@ -432,6 +463,15 @@ class NativePlayerActivity : AppCompatActivity() {
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+        )
     }
 
     private fun enterPipIfSupported(): Boolean {
@@ -703,7 +743,7 @@ class DlnaCastService : Service() {
             return START_NOT_STICKY
         }
 
-        val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "红果短剧" }
+        val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "红果极速版" }
         val deviceName = intent?.getStringExtra(EXTRA_DEVICE_NAME).orEmpty().ifBlank { "DLNA 电视" }
 
         ensureNotificationChannel()
@@ -802,8 +842,13 @@ import android.content.Intent
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
@@ -813,9 +858,69 @@ class MainActivity : TauriActivity() {
     @Volatile
     private var lastResultJson: String = ""
     private var multicastLock: WifiManager.MulticastLock? = null
+    @Volatile
+    private var immersiveFullscreen: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (isAndroidTv()) {
+            setImmersiveFullscreen(true)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && (immersiveFullscreen || isAndroidTv())) {
+            applyImmersiveSystemBars(true)
+        }
+    }
+
+    fun setImmersiveFullscreen(enabled: Boolean) {
+        immersiveFullscreen = enabled
+        runOnUiThread {
+            applyImmersiveSystemBars(enabled)
+        }
+    }
+
+    private fun applyImmersiveSystemBars(enabled: Boolean) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = if (enabled) {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    } else {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                    }
+                }
+            }
+            if (enabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                val controller = WindowInsetsControllerCompat(window, window.decorView)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_FULLSCREEN
+                )
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                WindowCompat.setDecorFitsSystemWindows(window, true)
+                val controller = WindowInsetsControllerCompat(window, window.decorView)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onDestroy() {
@@ -845,6 +950,9 @@ class MainActivity : TauriActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (immersiveFullscreen || isAndroidTv()) {
+            applyImmersiveSystemBars(true)
+        }
         // 从原生全屏播放器返回后，强制恢复 WebView 渲染、定时器与视口布局
         attachedWebView?.post {
             try {
@@ -1038,6 +1146,11 @@ class MainActivity : TauriActivity() {
         fun stopCastKeepAlive() {
             activity.stopCastKeepAlive()
         }
+
+        @JavascriptInterface
+        fun setImmersiveFullscreen(enabled: Boolean) {
+            activity.setImmersiveFullscreen(enabled)
+        }
     }
 
     companion object {
@@ -1125,6 +1238,15 @@ def patch_manifest() -> None:
 
     tv_banner_exists = (ROOT / "src-tauri" / "icons" / "android" / "drawable-xhdpi" / "tv_banner.png").exists()
     banner_ref = "@drawable/tv_banner" if tv_banner_exists else "@mipmap/ic_launcher"
+    if "android:hardwareAccelerated=" not in xml:
+        xml = re.sub(
+            r"<application\b",
+            '<application android:hardwareAccelerated="true"',
+            xml,
+            count=1,
+        )
+        print("已注入 android:hardwareAccelerated=true")
+
     if "android:banner=" not in xml:
         xml = re.sub(
             r"<application\b",
@@ -1251,11 +1373,48 @@ def sync_android_icons() -> None:
     print(f"已同步 {copied} 个 Android 图标/Banner/自适应资源到 {dst_root}")
 
 
+def patch_strings_xml() -> None:
+    values_dir = APP_DIR / "src" / "main" / "res" / "values"
+    values_dir.mkdir(parents=True, exist_ok=True)
+    strings_path = values_dir / "strings.xml"
+    app_label = "红果极速版"
+    if strings_path.exists():
+        text = strings_path.read_text(encoding="utf-8")
+        if 'name="app_name"' in text:
+            text = re.sub(
+                r'(<string\s+name="app_name"[^>]*>)[\s\S]*?(</string>)',
+                rf'\g<1>{app_label}\g<2>',
+                text,
+            )
+        else:
+            text = text.replace("</resources>", f'    <string name="app_name">{app_label}</string>\n</resources>', 1)
+        if 'name="main_activity_title"' in text:
+            text = re.sub(
+                r'(<string\s+name="main_activity_title"[^>]*>)[\s\S]*?(</string>)',
+                rf'\g<1>{app_label}\g<2>',
+                text,
+            )
+        else:
+            text = text.replace("</resources>", f'    <string name="main_activity_title">{app_label}</string>\n</resources>', 1)
+        strings_path.write_text(text, encoding="utf-8")
+    else:
+        strings_path.write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<resources>\n'
+            f'    <string name="app_name">{app_label}</string>\n'
+            f'    <string name="main_activity_title">{app_label}</string>\n'
+            '</resources>\n',
+            encoding="utf-8",
+        )
+    print(f"已统一 Android 应用显示名称为：{app_label}（{strings_path}）")
+
+
 def main() -> int:
     if not ANDROID_DIR.exists():
         print(f"错误：未找到 Android 工程目录 {ANDROID_DIR}", file=sys.stderr)
         return 1
     sync_android_icons()
+    patch_strings_xml()
     write_network_security_config()
     patch_manifest()
     patch_gradle()

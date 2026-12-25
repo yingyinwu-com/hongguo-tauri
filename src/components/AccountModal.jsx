@@ -35,8 +35,12 @@ const REGION_OPTIONS = [
   { code: '82', label: '+82 韩国' },
 ];
 
+const IS_MOBILE =
+  typeof navigator !== 'undefined' &&
+  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+
 export default function AccountModal({ open, status, onClose, onStatusChange, onDataSynced }) {
-  const [tab, setTab] = useState('qr'); // qr | sms
+  const [tab, setTab] = useState(() => (IS_MOBILE ? 'sms' : 'qr')); // qr | sms
   const [qrState, setQrState] = useState({ loading: false, loginId: '', image: '', message: '点击刷新获取二维码', expired: false });
   const [regionCode, setRegionCode] = useState('86');
   const [phone, setPhone] = useState('');
@@ -300,34 +304,69 @@ export default function AccountModal({ open, status, onClose, onStatusChange, on
           ) : (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted/60 p-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTab('qr');
-                    setError('');
-                    setNotice('');
-                  }}
-                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md text-xs font-medium transition-colors ${
-                    tab === 'qr' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  <QrCode className="h-3.5 w-3.5" />
-                  扫码登录
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTab('sms');
-                    setError('');
-                    setNotice('');
-                  }}
-                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md text-xs font-medium transition-colors ${
-                    tab === 'sms' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  <Smartphone className="h-3.5 w-3.5" />
-                  手机号登录
-                </button>
+                {IS_MOBILE ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab('sms');
+                        setError('');
+                        setNotice('');
+                      }}
+                      className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md text-xs font-medium transition-colors ${
+                        tab === 'sms' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      <Smartphone className="h-3.5 w-3.5" />
+                      手机号登录
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab('qr');
+                        setError('');
+                        setNotice('');
+                      }}
+                      className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md text-xs font-medium transition-colors ${
+                        tab === 'qr' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      <QrCode className="h-3.5 w-3.5" />
+                      扫码登录
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab('qr');
+                        setError('');
+                        setNotice('');
+                      }}
+                      className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md text-xs font-medium transition-colors ${
+                        tab === 'qr' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      <QrCode className="h-3.5 w-3.5" />
+                      扫码登录
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab('sms');
+                        setError('');
+                        setNotice('');
+                      }}
+                      className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md text-xs font-medium transition-colors ${
+                        tab === 'sms' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      <Smartphone className="h-3.5 w-3.5" />
+                      手机号登录
+                    </button>
+                  </>
+                )}
               </div>
 
               {tab === 'qr' ? (
@@ -356,6 +395,11 @@ export default function AccountModal({ open, status, onClose, onStatusChange, on
                     )}
                   </div>
                   <p className="text-center text-xs text-muted-foreground">{qrState.message}</p>
+                  {IS_MOBILE && (
+                    <div className="w-full rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200/90">
+                      手机端本机打开扫码页受官方限制（常只显示红果 Logo 提示页）。推荐优先使用「手机号登录」、用另一台设备扫码，或在「偏好设置」免登录导入/导出 JSON 备份迁移追剧记录。
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={loadQr}

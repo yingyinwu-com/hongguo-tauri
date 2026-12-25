@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Flame, Search, Clock, Play, LogOut } from 'lucide-react';
 import { getFavorites, toggleFavorite } from '../lib/storage';
-import { isAndroidTvNative, setManualTvMode } from '../lib/nativePlayer';
+import { isAndroidTvNative, setAndroidImmersiveFullscreen, setManualTvMode } from '../lib/nativePlayer';
 import { focusFirstIn, useTvNavigation } from './useTvNavigation';
 import TvHomePage from './TvHomePage.jsx';
 import TvSearchPage from './TvSearchPage.jsx';
@@ -80,6 +80,17 @@ export default function TvApp() {
     enabled: true,
   });
 
+  useEffect(() => {
+    if (isAndroidTvNative()) {
+      setAndroidImmersiveFullscreen(true);
+    }
+    return () => {
+      if (!isAndroidTvNative()) {
+        setAndroidImmersiveFullscreen(false);
+      }
+    };
+  }, []);
+
   return (
     <div
       ref={rootRef}
@@ -93,7 +104,7 @@ export default function TvApp() {
               <Play className="ml-0.5 h-5 w-5 fill-current" />
             </div>
             <div className="leading-tight">
-              <div className="text-lg font-bold tracking-tight">红果短剧</div>
+              <div className="text-lg font-bold tracking-tight">红果极速版</div>
               <div className="text-xs font-medium text-zinc-400">TV 影院版</div>
             </div>
           </div>

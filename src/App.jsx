@@ -216,7 +216,7 @@ export default function App() {
                 </div>
                 <div className="min-w-0 leading-tight">
                   <div className="flex items-center gap-1">
-                    <span className="truncate text-[14px] font-semibold tracking-tight">红果短剧</span>
+                    <span className="truncate text-[14px] font-semibold tracking-tight">红果极速版</span>
                   </div>
                   <span className="text-[10px] font-medium tracking-wide text-muted-foreground">极速影院</span>
                 </div>

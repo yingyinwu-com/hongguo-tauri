@@ -33,6 +33,7 @@ import {
   isAndroidTvNative,
   isNativePlayerAvailable,
   openNativePlayer,
+  setAndroidImmersiveFullscreen,
   subscribeNativePlayerEvent,
 } from '../lib/nativePlayer';
 import { focusFirstIn } from './useTvNavigation';
@@ -450,6 +451,24 @@ export default function TvPlayerPage({
       document.removeEventListener('webkitfullscreenchange', onFsChange);
     };
   }, [nativeMode]);
+
+  useEffect(() => {
+    setAndroidImmersiveFullscreen(effectiveFullscreen || isRealTv);
+  }, [effectiveFullscreen, isRealTv]);
+
+  useEffect(() => {
+    return () => {
+      if (!isRealTv) setAndroidImmersiveFullscreen(false);
+      const v = videoRef.current;
+      if (v) {
+        try {
+          v.pause();
+          v.removeAttribute('src');
+          v.load();
+        } catch {}
+      }
+    };
+  }, [isRealTv]);
 
   const handlePlayNow = () => {
     if (!detail || !currentEp) return;
