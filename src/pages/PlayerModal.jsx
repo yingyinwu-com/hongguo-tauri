@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { allocateDanmakuTrack } from '../lib/danmakuTrack';
+import { allocateDanmakuTrack, createDanmakuClock } from '../lib/danmakuTrack';
 import {
   X,
   Loader2,
@@ -35,14 +35,23 @@ import {
   BookOpen,
   Wrench,
   Cast,
+  Send,
+  Reply,
+  Gauge,
+  Wand2,
+  Info,
+  Sun,
 } from 'lucide-react';
 import ContextMenu from '../components/ContextMenu.jsx';
+import DanmakuLayer from '../components/DanmakuLayer.jsx';
 import Select from '../components/Select.jsx';
 import DlnaCastModal from '../components/DlnaCastModal.jsx';
 import {
+  getAndroidScreenBrightness,
   isNativePlayerAvailable,
   openNativePlayer,
   setAndroidImmersiveFullscreen,
+  setAndroidScreenBrightness,
   startAndroidCastKeepAlive,
   stopAndroidCastKeepAlive,
   subscribeNativePlayerEvent,
@@ -73,8 +82,11 @@ import {
   getSeriesRelated,
   getSeriesSeasons,
   installHevcExtension,
+  likeComment,
   openExternalUrl,
+  postComment,
   rotateDeviceFingerprint,
+  sendDanmaku,
   transcodeEpisodeH264,
 } from '../lib/api';
 import {
@@ -89,6 +101,7 @@ import {
 } from '../lib/storage';
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
+const DANMAKU_COLORS = ['#FFFFFF', '#FDE047', '#FB7185', '#38BDF8', '#4ADE80'];
 const MAX_SAFE_SPEED = 3; // Windows Media Foundation 超过 3.0x 会卡在关键帧
 const IS_MOBILE = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
 
@@ -102,6 +115,8 @@ function formatClock(sec) {
 export default function PlayerModal({
   drama,
   isFavorited,
+  accountSignedIn = false,
+  onOpenAccount,
   onToggleFavorite,
   onSeriesSeen,
   onOpenDiagnostics,
@@ -138,23 +153,57 @@ export default function PlayerModal({
   const [curTime, setCurTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [bufferedEnd, setBufferedEnd] = useState(0);
-  const [volume, setVolume] = useState(1);
-  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(() => {
+    const saved = Number(getPrefs().volume ?? 1);
+    return Number.isFinite(saved) ? Math.min(1, Math.max(0, saved)) : 1;
+  });
+  const [muted, setMuted] = useState(() => {
+    const saved = Number(getPrefs().volume ?? 1);
+    return Number.isFinite(saved) && saved === 0;
+  });
+  const [volumePopoverOpen, setVolumePopoverOpen] = useState(false);
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
+  const [brightness, setBrightness] = useState(() => {
+    const raw = getAndroidScreenBrightness();
+    return raw !== null ? Math.min(1, Math.max(0.15, Number(raw.toFixed(2)))) : 1;
+  });
+  const [touchGestureHud, setTouchGestureHud] = useState(null);
   const [autoNext, setAutoNext] = useState(true);
 
   // 右侧栏标签：episodes / info / comments / danmaku
   const [sideTab, setSideTab] = useState('episodes');
   const [comments, setComments] = useState([]);
   const [loadingComments, setLoadingComments] = useState(false);
+  const [commentDraft, setCommentDraft] = useState('');
+  const [sendingComment, setSendingComment] = useState(false);
+  const [replyTarget, setReplyTarget] = useState(null); // { id, author }
+  const [likedCommentIds, setLikedCommentIds] = useState(() => new Set());
+  const [likingCommentId, setLikingCommentId] = useState('');
   const [danmakuList, setDanmakuList] = useState([]);
+  const [danmakuLoading, setDanmakuLoading] = useState(false);
+  const [danmakuSource, setDanmakuSource] = useState('');
   const [activeDanmaku, setActiveDanmaku] = useState([]);
+  const [danmakuDraft, setDanmakuDraft] = useState('');
+  const [danmakuColor, setDanmakuColor] = useState('#FFFFFF');
+  const [sendingDanmaku, setSendingDanmaku] = useState(false);
   const [blockedInput, setBlockedInput] = useState('');
 
   // 多季、相关作品、同原著改编与作者作品
   const [seasons, setSeasons] = useState([]);
+  const [seasonBatchOpen, setSeasonBatchOpen] = useState(false);
+  const [selectedSeasonIds, setSelectedSeasonIds] = useState(() => new Set());
+  const [batchDownloading, setBatchDownloading] = useState(false);
+  const [batchProgress, setBatchProgress] = useState({ done: 0, total: 0, episodes: 0 });
   const [related, setRelated] = useState(null);
   const [showAuthorWorks, setShowAuthorWorks] = useState(false);
   const [reservedIds, setReservedIds] = useState(() => new Set(getReservations().map((r) => r.series_id)));
+
+  // 进度条拖拽与松手防无声
+  const [seeking, setSeeking] = useState(false);
+  const [seekPreviewTime, setSeekPreviewTime] = useState(0);
+  const wasPlayingBeforeSeekRef = useRef(false);
+  const progressBarRef = useRef(null);
+  const batchAbortRef = useRef(false);
 
   // 偏好与画面模式
   const [prefs, setPrefs] = useState(() => getPrefs());
@@ -180,6 +229,18 @@ export default function PlayerModal({
     castSessionRef.current = castSession;
   }, [castSession]);
 
+  const firstFsEffectRef = useRef(true);
+  useEffect(() => {
+    if (firstFsEffectRef.current) {
+      firstFsEffectRef.current = false;
+      return;
+    }
+    // 全屏状态切换会导致舞台宽度突变，清理旧行程弹幕并重置轨道时钟避免视觉重叠
+    danmakuTracksRef.current = [];
+    danmakuClockRef.current.reset(!videoRef.current?.paused);
+    setActiveDanmaku([]);
+  }, [effectiveFullscreen]);
+
   const videoRef = useRef(null);
   const stageRef = useRef(null);
   const epBtnRefs = useRef(new Map());
@@ -189,7 +250,21 @@ export default function PlayerModal({
   const lastUiTimeRef = useRef(-1);
   const autoTranscodeRef = useRef(null);
   const autoNextTimerRef = useRef(null);
-  const volumeDraggingRef = useRef(false);
+  const volumeVerticalDraggingRef = useRef(false);
+  const volumeBoxRef = useRef(null);
+  const shortcutBoxRef = useRef(null);
+  const lastVolumeRef = useRef(volume > 0 ? volume : 0.8);
+  const volumeRef = useRef(volume);
+  const mutedRef = useRef(muted);
+  volumeRef.current = volume;
+  mutedRef.current = muted;
+  const brightnessRef = useRef(brightness);
+  brightnessRef.current = brightness;
+  const nativeBrightnessTouchedRef = useRef(false);
+  const touchGestureRef = useRef(null);
+  const touchHudTimerRef = useRef(null);
+  const lastTouchGestureAtRef = useRef(0);
+  const epLoadSeqRef = useRef(0);
   const autoLaunchNativeRef = useRef(false);
   const lastNativeVidRef = useRef('');
   const lastSaveRef = useRef(0);
@@ -197,6 +272,7 @@ export default function PlayerModal({
   const pendingSeekTailRef = useRef(false);
   const firedDanmakuRef = useRef(new Set());
   const danmakuTracksRef = useRef([]);
+  const danmakuClockRef = useRef(createDanmakuClock(true));
   const lastTimeRef = useRef(0);
   const prewarmedVidRef = useRef('');
   const tempSpeedActiveRef = useRef(false);
@@ -295,10 +371,15 @@ export default function PlayerModal({
     }
   }, [effectiveFullscreen, cleanScreen, minimized, scheduleHideControls, clearHideControlsTimer]);
 
-  // 组件卸载时显式恢复系统栏并释放 <video> 解码器管线，杜绝安卓反复播放返回后白屏
+  // 组件卸载时显式恢复系统栏、屏幕亮度并释放 <video> 解码器管线，杜绝安卓反复播放返回后白屏
   useEffect(() => {
     return () => {
       setAndroidImmersiveFullscreen(false);
+      if (nativeBrightnessTouchedRef.current) {
+        setAndroidScreenBrightness(-1);
+        nativeBrightnessTouchedRef.current = false;
+      }
+      if (touchHudTimerRef.current) clearTimeout(touchHudTimerRef.current);
       const v = videoRef.current;
       if (v) {
         try {
@@ -354,6 +435,73 @@ export default function PlayerModal({
     setSpeed(safe);
     savePrefs({ playbackSpeed: safe });
     return safe;
+  }, []);
+
+  const applyVolume = useCallback((nextVal, { toast = false, persist = true } = {}) => {
+    const clamped = Math.min(1, Math.max(0, Math.round((Number(nextVal) || 0) * 100) / 100));
+    if (clamped > 0) lastVolumeRef.current = clamped;
+    const v = videoRef.current;
+    if (v) {
+      v.volume = clamped;
+      v.muted = clamped === 0;
+    }
+    setVolume(clamped);
+    setMuted(clamped === 0);
+    if (persist) {
+      savePrefs({ volume: clamped });
+    }
+    if (toast) {
+      showToast(clamped === 0 ? '已静音' : `音量 ${Math.round(clamped * 100)}%`);
+    }
+    return clamped;
+  }, [showToast]);
+
+  const applyBrightness = useCallback((nextVal) => {
+    const clamped = Math.min(1, Math.max(0.15, Math.round((Number(nextVal) || 0) * 100) / 100));
+    setBrightness(clamped);
+    brightnessRef.current = clamped;
+    if (setAndroidScreenBrightness(clamped)) {
+      nativeBrightnessTouchedRef.current = true;
+    }
+    return clamped;
+  }, []);
+
+  const scheduleHideTouchHud = useCallback(() => {
+    if (touchHudTimerRef.current) clearTimeout(touchHudTimerRef.current);
+    touchHudTimerRef.current = setTimeout(() => {
+      setTouchGestureHud(null);
+      touchHudTimerRef.current = null;
+    }, 450);
+  }, []);
+
+  const fetchEpisodeDanmaku = useCallback((seriesId, vid, seq = null) => {
+    if (!seriesId || !vid) {
+      setDanmakuList([]);
+      setDanmakuSource('');
+      setDanmakuLoading(false);
+      return;
+    }
+    const targetSeq = seq ?? epLoadSeqRef.current;
+    setDanmakuList([]);
+    setDanmakuSource('');
+    setDanmakuLoading(true);
+    getDanmaku(seriesId, vid)
+      .then((res) => {
+        if (epLoadSeqRef.current !== targetSeq) return;
+        const items = Array.isArray(res?.items) ? res.items : [];
+        setDanmakuList(items);
+        setDanmakuSource(String(res?.source || (items.length ? 'official' : 'empty')));
+      })
+      .catch(() => {
+        if (epLoadSeqRef.current !== targetSeq) return;
+        setDanmakuList([]);
+        setDanmakuSource('error');
+      })
+      .finally(() => {
+        if (epLoadSeqRef.current === targetSeq) {
+          setDanmakuLoading(false);
+        }
+      });
   }, []);
 
   const filteredDanmaku = useMemo(() => {
@@ -517,6 +665,7 @@ export default function PlayerModal({
   }, []);
 
   const loadEpisode = useCallback(async (seriesId, ep, seekTo = 0, seekTail = false, overrideQuality = null) => {
+    const loadSeq = ++epLoadSeqRef.current;
     const reqQuality = overrideQuality || videoQuality || 'auto';
     setCurrentEp(ep);
     setPlayMeta(null);
@@ -527,6 +676,8 @@ export default function PlayerModal({
     if (hevcCheckTimerRef.current) clearTimeout(hevcCheckTimerRef.current);
     setLoadingPlay(true);
     setActiveDanmaku([]);
+    setReplyTarget(null);
+    setLikedCommentIds(new Set());
     setAutoNextDrama(null);
     if (autoNextTimerRef.current) {
       clearInterval(autoNextTimerRef.current);
@@ -534,10 +685,14 @@ export default function PlayerModal({
     }
     firedDanmakuRef.current = new Set();
     danmakuTracksRef.current = [];
+    danmakuClockRef.current.reset(true);
     lastTimeRef.current = 0;
     prewarmedVidRef.current = '';
     pendingSeekRef.current = seekTo;
     pendingSeekTailRef.current = seekTail;
+
+    // 立即并发拉取本集弹幕，避免被视频直链请求或自动转码提前 return 阻断
+    fetchEpisodeDanmaku(seriesId, ep.vid, loadSeq);
 
     try {
       const settingsPromise =
@@ -553,6 +708,7 @@ export default function PlayerModal({
         getPlayUrl(seriesId, ep.vid, reqQuality),
         settingsPromise,
       ]);
+      if (epLoadSeqRef.current !== loadSeq) return;
       if (res.has_spade_a) {
         setError('该集片源暂未完成解密，请重试或切换其他集数');
         return;
@@ -571,16 +727,14 @@ export default function PlayerModal({
         qualityLabel: res.quality_label || '',
       });
     } catch (err) {
+      if (epLoadSeqRef.current !== loadSeq) return;
       setError(String(err?.message || err));
     } finally {
-      setLoadingPlay(false);
+      if (epLoadSeqRef.current === loadSeq) {
+        setLoadingPlay(false);
+      }
     }
-
-  // 零阻塞懒加载本集弹幕与评论
-    getDanmaku(seriesId, ep.vid)
-      .then((res) => setDanmakuList(Array.isArray(res?.items) ? res.items : []))
-      .catch(() => setDanmakuList([]));
-  }, [runTranscode, videoQuality]);
+  }, [runTranscode, videoQuality, fetchEpisodeDanmaku]);
 
   const handleQualityChange = useCallback((nextQ) => {
     setVideoQuality(nextQ);
@@ -896,6 +1050,36 @@ export default function PlayerModal({
     if (v.playbackRate !== effectiveSpeed) v.playbackRate = effectiveSpeed;
   }, [effectiveSpeed, playUrl]);
 
+  useEffect(() => {
+    if (!volumePopoverOpen && !shortcutHelpOpen) return undefined;
+    const onPointerDown = (e) => {
+      if (volumePopoverOpen && volumeBoxRef.current && !volumeBoxRef.current.contains(e.target)) {
+        setVolumePopoverOpen(false);
+      }
+      if (shortcutHelpOpen && shortcutBoxRef.current && !shortcutBoxRef.current.contains(e.target)) {
+        setShortcutHelpOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [volumePopoverOpen, shortcutHelpOpen]);
+
+  // 播放舞台与音量区域支持鼠标滚轮调节音量（±5%）
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || minimized) return undefined;
+    const onWheel = (e) => {
+      if (Math.abs(e.deltaY) < 4) return;
+      if (e.target?.closest?.('[data-allow-scroll="true"]')) return;
+      e.preventDefault();
+      const baseVol = mutedRef.current ? 0 : volumeRef.current;
+      const step = e.deltaY < 0 ? 0.05 : -0.05;
+      applyVolume(baseVol + step, { toast: true });
+    };
+    stage.addEventListener('wheel', onWheel, { passive: false });
+    return () => stage.removeEventListener('wheel', onWheel);
+  }, [minimized, applyVolume]);
+
   // 快捷键支持（捕获阶段防止 Space 在 video/button 焦点上双触发；适配笔记本无 PageUp/PageDown：[/]、N/P、Shift+←/→ 切换上下集）
   useEffect(() => {
     const onKey = (e) => {
@@ -905,6 +1089,11 @@ export default function PlayerModal({
       const v = videoRef.current;
 
       if (e.key === 'Escape') {
+        if (shortcutHelpOpen || volumePopoverOpen) {
+          setShortcutHelpOpen(false);
+          setVolumePopoverOpen(false);
+          return;
+        }
         if (cleanScreen) {
           setCleanScreen(false);
           return;
@@ -919,6 +1108,11 @@ export default function PlayerModal({
           return;
         }
         onClose();
+        return;
+      }
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        setShortcutHelpOpen((cur) => !cur);
         return;
       }
       if (e.key.toLowerCase() === 'h') {
@@ -983,12 +1177,10 @@ export default function PlayerModal({
         }, 320);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        v.volume = Math.min(1, Number((v.volume + 0.1).toFixed(2)));
-        showToast(`音量 ${Math.round(v.volume * 100)}%`);
+        applyVolume((mutedRef.current ? 0 : volumeRef.current) + 0.05, { toast: true });
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        v.volume = Math.max(0, Number((v.volume - 0.1).toFixed(2)));
-        showToast(`音量 ${Math.round(v.volume * 100)}%`);
+        applyVolume((mutedRef.current ? 0 : volumeRef.current) - 0.05, { toast: true });
       } else if (e.key.toLowerCase() === 'd') {
         const idx = SPEEDS.indexOf(speed);
         const next = SPEEDS[Math.min(SPEEDS.length - 1, idx + 1)] ?? MAX_SAFE_SPEED;
@@ -1043,7 +1235,7 @@ export default function PlayerModal({
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('keyup', onKeyUp, true);
     };
-  }, [onClose, showToast, cleanScreen, detail, currentEp, loadEpisode, speed, changeSpeed, minimized, toggleFullscreen, handlePlayPrevEp, handlePlayNextEp, togglePlayPause, effectiveFullscreen, pseudoFullscreen, revealControls]);
+  }, [onClose, showToast, cleanScreen, detail, currentEp, loadEpisode, speed, changeSpeed, minimized, toggleFullscreen, handlePlayPrevEp, handlePlayNextEp, togglePlayPause, effectiveFullscreen, pseudoFullscreen, revealControls, shortcutHelpOpen, volumePopoverOpen, applyVolume]);
 
   const toggleFitMode = () => {
     const next = fitMode === 'contain' ? 'cover' : 'contain';
@@ -1108,14 +1300,316 @@ export default function PlayerModal({
 
   const handleDownloadAll = async () => {
     if (!detail?.episodes?.length) return;
-    await addDownloads(detail.episodes.map((ep) => ({
+    const next = detail.episodes.map((ep) => ({
       series_id: detail.series_id,
       series_title: detail.series_title,
       episode_index: ep.index,
       vid: ep.vid,
-    })));
+    }));
+    await addDownloads(next);
     showToast(`已将全部 ${detail.episodes.length} 集加入下载队列`);
   };
+
+  const handleSendDanmaku = async (e) => {
+    e?.preventDefault?.();
+    if (!accountSignedIn) {
+      showToast('请先登录红果账号后再发送弹幕');
+      onOpenAccount?.();
+      return;
+    }
+    const text = String(danmakuDraft || '').trim();
+    if (!text || sendingDanmaku || !detail?.series_id || !currentEp?.vid) return;
+    if (text.length > 100) {
+      showToast('弹幕最多 100 个字');
+      return;
+    }
+    const timeSec = Math.max(0, videoRef.current?.currentTime ?? curTime ?? 0);
+    setSendingDanmaku(true);
+    try {
+      const sent = await sendDanmaku({
+        seriesId: detail.series_id,
+        vid: currentEp.vid,
+        timeSec,
+        text,
+        color: danmakuColor,
+      });
+      setDanmakuDraft('');
+      setDanmakuList((prev) => [...prev, sent].sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0)));
+      // 立即在当前屏幕飞出自己刚发的弹幕（如当前满轨则排队错峰，绝不强制叠字）
+      const stageWidth = stageRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 800);
+      const stageHeight = stageRef.current?.clientHeight || 360;
+      const fontSize = prefs.danmakuFontSize || 16;
+      const rowHeight = fontSize + 14;
+      const trackCount = Math.max(4, Math.min(8, Math.floor(Math.max(120, stageHeight - 88) / rowHeight)));
+      const alloc = allocateDanmakuTrack({
+        tracks: danmakuTracksRef.current,
+        trackCount,
+        text: sent.text,
+        fontSize,
+        now: danmakuClockRef.current.now(),
+        containerWidth: stageWidth,
+        gap: 56,
+        allowDelay: true,
+      });
+      firedDanmakuRef.current.add(sent.id);
+      if (alloc) {
+        setActiveDanmaku((prev) => [
+          ...prev.slice(-40),
+          {
+            ...sent,
+            key: `${sent.id}-${Date.now()}`,
+            track: alloc.track,
+            duration: alloc.duration,
+            travelPx: alloc.travelPx,
+            delay: alloc.delay,
+          },
+        ]);
+      }
+      showToast('弹幕已发送');
+    } catch (err) {
+      showToast(String(err?.message || err));
+    } finally {
+      setSendingDanmaku(false);
+    }
+  };
+
+  const handlePostComment = async (e) => {
+    e?.preventDefault?.();
+    if (!accountSignedIn) {
+      showToast('请先登录红果账号后再发表评论');
+      onOpenAccount?.();
+      return;
+    }
+    const text = String(commentDraft || '').trim();
+    if (!text || sendingComment || !detail?.series_id) return;
+    if (text.length > 1000) {
+      showToast('评论最多 1000 个字');
+      return;
+    }
+    const targetReply = replyTarget;
+    setSendingComment(true);
+    try {
+      const posted = await postComment({
+        seriesId: detail.series_id,
+        vid: currentEp?.vid || detail.series_id,
+        text,
+        replyToCommentId: targetReply?.id || '',
+      });
+      setCommentDraft('');
+      setReplyTarget(null);
+      const displayItem = targetReply
+        ? { ...posted, content: `回复 @${targetReply.author}：${posted.content}` }
+        : posted;
+      setComments((prev) => [displayItem, ...prev.filter((x) => x.id !== displayItem.id)]);
+      showToast(targetReply ? '回复已发布' : '评论已发布');
+    } catch (err) {
+      showToast(String(err?.message || err));
+    } finally {
+      setSendingComment(false);
+    }
+  };
+
+  const handleToggleLikeComment = async (c) => {
+    if (!accountSignedIn) {
+      showToast('请先登录红果账号后再点赞');
+      onOpenAccount?.();
+      return;
+    }
+    if (!c?.id || likingCommentId === c.id) return;
+    const prevLiked = likedCommentIds.has(c.id);
+    const nextLiked = !prevLiked;
+    setLikingCommentId(c.id);
+    setLikedCommentIds((prev) => {
+      const next = new Set(prev);
+      if (nextLiked) next.add(c.id);
+      else next.delete(c.id);
+      return next;
+    });
+    setComments((prev) =>
+      prev.map((item) =>
+        item.id === c.id
+          ? { ...item, likes: Math.max(0, (Number(item.likes) || 0) + (nextLiked ? 1 : -1)) }
+          : item
+      )
+    );
+    try {
+      await likeComment({ commentId: c.id, like: nextLiked });
+    } catch (err) {
+      setLikedCommentIds((prev) => {
+        const next = new Set(prev);
+        if (prevLiked) next.add(c.id);
+        else next.delete(c.id);
+        return next;
+      });
+      setComments((prev) =>
+        prev.map((item) =>
+          item.id === c.id
+            ? { ...item, likes: Math.max(0, (Number(item.likes) || 0) + (prevLiked ? 1 : -1)) }
+            : item
+        )
+      );
+      showToast(String(err?.message || err));
+    } finally {
+      setLikingCommentId('');
+    }
+  };
+
+  const restoreAudioAfterSeek = useCallback((videoEl, shouldResume = false) => {
+    if (!videoEl) return;
+    if (!muted && volume > 0) {
+      if (videoEl.muted) videoEl.muted = false;
+      if (videoEl.volume === 0) videoEl.volume = volume;
+    }
+    if (shouldResume && videoEl.paused) {
+      videoEl.play().catch(() => {});
+    }
+  }, [muted, volume]);
+
+  const computeSeekTime = useCallback((clientX) => {
+    const bar = progressBarRef.current;
+    if (!bar || !duration) return 0;
+    const rect = bar.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
+    return ratio * duration;
+  }, [duration]);
+
+  const handleToggleBatchSeason = (seasonId) => {
+    setSelectedSeasonIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(seasonId)) next.delete(seasonId);
+      else next.add(seasonId);
+      return next;
+    });
+  };
+
+  const handleBatchDownloadSeasons = async () => {
+    const targets = seasons.filter((s) => !s.upcoming && selectedSeasonIds.has(s.series_id));
+    if (!targets.length || batchDownloading) return;
+    batchAbortRef.current = false;
+    setBatchDownloading(true);
+    setBatchProgress({ done: 0, total: targets.length, episodes: 0 });
+    let doneSeasons = 0;
+    let totalEpisodes = 0;
+
+    for (const s of targets) {
+      if (batchAbortRef.current) break;
+      try {
+        const sDetail = s.series_id === detail?.series_id && detail?.episodes?.length
+          ? detail
+          : await getSeriesDetail(s.series_id);
+        if (batchAbortRef.current) break;
+        const eps = Array.isArray(sDetail?.episodes) ? sDetail.episodes : [];
+        if (eps.length > 0) {
+          await addDownloads(eps.map((ep) => ({
+            series_id: s.series_id,
+            series_title: sDetail?.series_title || s.series_title,
+            episode_index: ep.index,
+            vid: ep.vid,
+          })));
+          totalEpisodes += eps.length;
+        }
+        doneSeasons += 1;
+        setBatchProgress({ done: doneSeasons, total: targets.length, episodes: totalEpisodes });
+      } catch {}
+    }
+
+    const stopped = batchAbortRef.current;
+    setBatchDownloading(false);
+    showToast(
+      stopped
+        ? `已停止按季下载（已加入 ${doneSeasons} 季 / ${totalEpisodes} 集）`
+        : `已将 ${doneSeasons} 季（共 ${totalEpisodes} 集）加入下载队列`
+    );
+  };
+
+  const handleStageTouchStart = useCallback((e) => {
+    if (minimized || !playUrl || e.touches.length !== 1) return;
+    if (e.target?.closest?.('button, input, a, [role="slider"], [data-no-gesture="true"]')) return;
+    const t = e.touches[0];
+    const rect = e.currentTarget.getBoundingClientRect();
+    const v = videoRef.current;
+    const startTime = Number(v?.currentTime ?? curTime) || 0;
+    const dur = Number.isFinite(v?.duration) && v.duration > 0 ? v.duration : (Number(duration) || 0);
+    touchGestureRef.current = {
+      startX: t.clientX,
+      startY: t.clientY,
+      rect,
+      startBrightness: brightnessRef.current,
+      startVolume: mutedRef.current ? 0 : volumeRef.current,
+      startTime,
+      duration: dur,
+      mode: null,
+      lastSeekTarget: startTime,
+    };
+  }, [minimized, playUrl, curTime, duration]);
+
+  const handleStageTouchMove = useCallback((e) => {
+    const g = touchGestureRef.current;
+    if (!g || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - g.startX;
+    const dy = t.clientY - g.startY;
+    if (!g.mode) {
+      if (Math.hypot(dx, dy) < 12) return;
+      if (Math.abs(dx) >= Math.abs(dy) && g.duration > 0) {
+        g.mode = 'seek';
+        wasPlayingBeforeSeekRef.current = Boolean(videoRef.current && !videoRef.current.paused);
+        setSeeking(true);
+      } else if (Math.abs(dy) > Math.abs(dx)) {
+        const relX = (g.startX - g.rect.left) / Math.max(1, g.rect.width);
+        g.mode = relX < 0.5 ? 'brightness' : 'volume';
+      } else {
+        return;
+      }
+    }
+    if (touchHudTimerRef.current) {
+      clearTimeout(touchHudTimerRef.current);
+      touchHudTimerRef.current = null;
+    }
+    if (g.mode === 'brightness') {
+      const range = Math.max(180, g.rect.height * 0.65);
+      const next = Math.min(1, Math.max(0.15, g.startBrightness - dy / range));
+      const applied = applyBrightness(next);
+      setTouchGestureHud({ type: 'brightness', value: applied });
+    } else if (g.mode === 'volume') {
+      const range = Math.max(180, g.rect.height * 0.65);
+      const next = Math.min(1, Math.max(0, g.startVolume - dy / range));
+      const applied = applyVolume(next, { toast: false, persist: false });
+      setTouchGestureHud({ type: 'volume', value: applied });
+    } else if (g.mode === 'seek') {
+      const seekSpan = Math.min(Math.max(g.duration * 0.55, 45), 180);
+      const delta = (dx / Math.max(240, g.rect.width)) * seekSpan;
+      const target = Math.min(g.duration, Math.max(0, g.startTime + delta));
+      g.lastSeekTarget = target;
+      setSeekPreviewTime(target);
+      setTouchGestureHud({
+        type: 'seek',
+        target,
+        delta: target - g.startTime,
+        duration: g.duration,
+      });
+    }
+  }, [applyBrightness, applyVolume]);
+
+  const handleStageTouchEnd = useCallback(() => {
+    const g = touchGestureRef.current;
+    touchGestureRef.current = null;
+    if (!g || !g.mode) return;
+    lastTouchGestureAtRef.current = Date.now();
+    if (g.mode === 'seek') {
+      const v = videoRef.current;
+      if (v) {
+        v.currentTime = g.lastSeekTarget;
+        lastUiTimeRef.current = g.lastSeekTarget;
+        setCurTime(g.lastSeekTarget);
+        restoreAudioAfterSeek(v, wasPlayingBeforeSeekRef.current);
+      }
+      setSeeking(false);
+    } else if (g.mode === 'volume') {
+      savePrefs({ volume: volumeRef.current });
+    }
+    scheduleHideTouchHud();
+  }, [restoreAudioAfterSeek, scheduleHideTouchHud]);
 
   const handleTimeUpdate = () => {
     const video = videoRef.current;
@@ -1146,43 +1640,49 @@ export default function PlayerModal({
     if (t + 2 < lastTimeRef.current) {
       firedDanmakuRef.current = new Set();
       danmakuTracksRef.current = [];
+      danmakuClockRef.current.reset(!video.paused);
       setActiveDanmaku([]);
     }
     lastTimeRef.current = t;
 
-    // 发射当前时间轴弹幕（基于轨道占用精确防重叠，统一时长防追尾）
+    // 发射当前时间轴弹幕（基于暂停感知墙钟与恒定像素速度，彻底消除倍速/长短不一导致的重叠）
+    if (!video.paused && video.readyState >= 2) {
+      danmakuClockRef.current.resume();
+    }
     if (prefs.danmakuEnabled && filteredDanmaku.length > 0 && !video.paused) {
       const stageWidth = stageRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 800);
       const stageHeight = stageRef.current?.clientHeight || 360;
       const fontSize = prefs.danmakuFontSize || 16;
       const rowHeight = fontSize + 14;
       const trackCount = Math.max(4, Math.min(8, Math.floor(Math.max(120, stageHeight - 88) / rowHeight)));
-      const duration = 9;
+      const clockNow = danmakuClockRef.current.now();
       const newly = [];
       for (const item of filteredDanmaku) {
-        if (item.time <= t && t - item.time < 2.2 && !firedDanmakuRef.current.has(item.id)) {
+        if (item.time <= t && t - item.time < 4.0 && !firedDanmakuRef.current.has(item.id)) {
           firedDanmakuRef.current.add(item.id);
-          const track = allocateDanmakuTrack({
+          const alloc = allocateDanmakuTrack({
             tracks: danmakuTracksRef.current,
             trackCount,
             text: item.text,
             fontSize,
-            time: t,
-            duration,
+            now: clockNow,
             containerWidth: stageWidth,
+            gap: 56,
           });
-          if (track < 0) continue;
+          if (!alloc) continue;
           newly.push({
             ...item,
-            key: `${item.id}-${Date.now()}`,
-            track,
-            duration,
+            key: `${item.id}-${Date.now()}-${newly.length}`,
+            track: alloc.track,
+            duration: alloc.duration,
+            travelPx: alloc.travelPx,
+            delay: alloc.delay,
           });
           if (newly.length >= 4) break;
         }
       }
       if (newly.length > 0) {
-        setActiveDanmaku((prev) => [...prev.slice(-18), ...newly]);
+        setActiveDanmaku((prev) => [...prev.slice(-40), ...newly]);
       }
     }
 
@@ -1760,7 +2260,13 @@ export default function PlayerModal({
             </div>
           )}
 
-          <div className="relative flex flex-1 items-center justify-center overflow-hidden">
+          <div
+            onTouchStart={handleStageTouchStart}
+            onTouchMove={handleStageTouchMove}
+            onTouchEnd={handleStageTouchEnd}
+            onTouchCancel={handleStageTouchEnd}
+            className="relative flex flex-1 touch-none items-center justify-center overflow-hidden"
+          >
             <EnhanceSvgFilters />
             {/* 常驻 <video> 元素（不设 key={playUrl}，切集不卸载），确保全屏与画中画跨集不断开 */}
             <video
@@ -1773,6 +2279,7 @@ export default function PlayerModal({
               playsInline
               style={videoCssFilter !== 'none' ? { filter: videoCssFilter } : undefined}
               onClick={() => {
+                if (Date.now() - lastTouchGestureAtRef.current < 300) return;
                 if (minimized) {
                   togglePlayPause();
                   return;
@@ -1807,16 +2314,29 @@ export default function PlayerModal({
               onPlay={() => {
                 setIsPlaying(true);
                 setVideoError('');
+                danmakuClockRef.current.resume();
               }}
-              onPause={() => setIsPlaying(false)}
+              onPlaying={() => {
+                danmakuClockRef.current.resume();
+              }}
+              onWaiting={() => {
+                danmakuClockRef.current.pause();
+              }}
+              onPause={() => {
+                setIsPlaying(false);
+                danmakuClockRef.current.pause();
+              }}
               onLoadedMetadata={(e) => {
                 setVideoError('');
                 const dur = Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0;
                 setDuration(dur);
                 setCurTime(e.currentTarget.currentTime || 0);
                 lastUiTimeRef.current = e.currentTarget.currentTime || 0;
-                setVolume(e.currentTarget.volume);
-                setMuted(e.currentTarget.muted || e.currentTarget.volume === 0);
+                const savedVol = mutedRef.current ? 0 : volumeRef.current;
+                e.currentTarget.volume = savedVol;
+                e.currentTarget.muted = savedVol === 0;
+                setVolume(savedVol);
+                setMuted(savedVol === 0);
                 if (pendingSeekTailRef.current && dur > 6) {
                   e.currentTarget.currentTime = Math.max(0, dur - 5);
                   pendingSeekTailRef.current = false;
@@ -1864,6 +2384,9 @@ export default function PlayerModal({
                 if (playMeta?.codec === 'hevc' && !playMeta?.transcoded) {
                   scheduleHevcCheck();
                 }
+              }}
+              onSeeked={(e) => {
+                restoreAudioAfterSeek(e.currentTarget, false);
               }}
               onTimeUpdate={handleTimeUpdate}
               onEnded={handleEnded}
@@ -2104,30 +2627,91 @@ export default function PlayerModal({
                     </div>
                   </div>
                 )}
-                {/* 时间轴弹幕层（零阻塞 CSS 动画，限制在舞台内） */}
-                {prefs.danmakuEnabled && activeDanmaku.length > 0 && (
+                {/* 软件亮度暗幕（仅非原生窗口亮度环境启用，避免双重变暗） */}
+                {!nativeBrightnessTouchedRef.current && brightness < 0.99 && (
                   <div
-                    className="pointer-events-none absolute inset-x-0 top-3 bottom-16 z-20 overflow-hidden"
-                    style={{ opacity: prefs.danmakuOpacity }}
-                  >
-                    {activeDanmaku.map((d) => (
-                      <div
-                        key={d.key}
-                        onAnimationEnd={() => {
-                          setActiveDanmaku((prev) => prev.filter((x) => x.key !== d.key));
-                        }}
-                        className="danmaku-track-item absolute font-medium text-white"
-                        style={{
-                          top: `${d.track * ((prefs.danmakuFontSize || 16) + 14) + 6}px`,
-                          fontSize: `${prefs.danmakuFontSize || 16}px`,
-                          animationDuration: `${d.duration}s`,
-                          animationPlayState: isPlaying ? 'running' : 'paused',
-                        }}
-                      >
-                        {d.text}
-                      </div>
-                    ))}
+                    className="pointer-events-none absolute inset-0 z-[15] bg-black"
+                    style={{ opacity: Math.min(0.82, Math.max(0, 1 - brightness) * 0.85) }}
+                  />
+                )}
+                {/* 手机端滑动手势居中 HUD */}
+                {touchGestureHud && (
+                  <div className="pointer-events-none absolute left-1/2 top-1/2 z-[35] flex min-w-[148px] -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-2 rounded-2xl border border-white/15 bg-zinc-950/88 px-4 py-3 text-white shadow-2xl backdrop-blur-md">
+                    {touchGestureHud.type === 'brightness' && (
+                      <>
+                        <div className="flex items-center gap-2 text-xs font-medium">
+                          <Sun className="h-4 w-4 text-amber-300" />
+                          <span className="tabular-nums">亮度 {Math.round(touchGestureHud.value * 100)}%</span>
+                        </div>
+                        <div className="h-1.5 w-28 overflow-hidden rounded-full bg-white/20">
+                          <div
+                            className="h-full rounded-full bg-amber-300"
+                            style={{ width: `${Math.round(touchGestureHud.value * 100)}%` }}
+                          />
+                        </div>
+                      </>
+                    )}
+                    {touchGestureHud.type === 'volume' && (
+                      <>
+                        <div className="flex items-center gap-2 text-xs font-medium">
+                          {touchGestureHud.value <= 0.01 ? (
+                            <VolumeX className="h-4 w-4 text-rose-400" />
+                          ) : (
+                            <Volume2 className="h-4 w-4 text-primary" />
+                          )}
+                          <span className="tabular-nums">
+                            {touchGestureHud.value <= 0.01 ? '静音' : `音量 ${Math.round(touchGestureHud.value * 100)}%`}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-28 overflow-hidden rounded-full bg-white/20">
+                          <div
+                            className="h-full rounded-full bg-primary"
+                            style={{ width: `${Math.round(touchGestureHud.value * 100)}%` }}
+                          />
+                        </div>
+                      </>
+                    )}
+                    {touchGestureHud.type === 'seek' && (
+                      <>
+                        <div className="flex items-center gap-1.5 text-xs font-medium tabular-nums">
+                          <span>{formatClock(touchGestureHud.target)}</span>
+                          <span className="text-white/50">/</span>
+                          <span className="text-white/70">{formatClock(touchGestureHud.duration)}</span>
+                        </div>
+                        <span className="text-[11px] font-medium tabular-nums text-primary">
+                          {touchGestureHud.delta >= 0 ? '+' : ''}
+                          {Math.round(touchGestureHud.delta)} 秒
+                        </span>
+                        <div className="h-1.5 w-32 overflow-hidden rounded-full bg-white/20">
+                          <div
+                            className="h-full rounded-full bg-primary"
+                            style={{
+                              width: `${
+                                touchGestureHud.duration > 0
+                                  ? Math.min(100, (touchGestureHud.target / touchGestureHud.duration) * 100)
+                                  : 0
+                              }%`,
+                            }}
+                          />
+                        </div>
+                      </>
+                    )}
                   </div>
+                )}
+                {/* 时间轴弹幕层（Web Animations API 硬件合成，避免 CSS 变量兼容异常） */}
+                {prefs.danmakuEnabled && activeDanmaku.length > 0 && (
+                  <DanmakuLayer
+                    items={activeDanmaku}
+                    isPlaying={isPlaying}
+                    opacity={prefs.danmakuOpacity}
+                    fontSize={prefs.danmakuFontSize || 16}
+                    rowGap={14}
+                    topOffset={6}
+                    className="absolute inset-x-0 top-3 bottom-16 z-20"
+                    onFinish={(finishedKey) => {
+                      setActiveDanmaku((prev) => prev.filter((x) => (x.key ?? x.id) !== finishedKey));
+                    }}
+                  />
                 )}
               </>
             ) : null}
@@ -2213,18 +2797,37 @@ export default function PlayerModal({
                 effectiveFullscreen && !controlsVisible ? 'pointer-events-none opacity-0' : 'pointer-events-auto opacity-100'
               }`}
             >
-              {/* 自定义可点击进度条（替代原生 controls） */}
+              {/* 自定义可拖拽进度条（替代原生 controls，松手后自动校准音量防无声） */}
               <div
-                className="group relative flex h-3 w-full cursor-pointer items-center px-3 sm:px-4"
-                onClick={(e) => {
+                ref={progressBarRef}
+                className="group relative flex h-3 w-full cursor-pointer touch-none items-center px-3 sm:px-4"
+                onPointerDown={(e) => {
                   const v = videoRef.current;
                   if (!v || !duration) return;
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-                  const nextTime = ratio * duration;
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                  wasPlayingBeforeSeekRef.current = !v.paused;
+                  const nextTime = computeSeekTime(e.clientX);
+                  setSeeking(true);
+                  setSeekPreviewTime(nextTime);
+                }}
+                onPointerMove={(e) => {
+                  if (!seeking || !duration) return;
+                  setSeekPreviewTime(computeSeekTime(e.clientX));
+                }}
+                onPointerUp={(e) => {
+                  const v = videoRef.current;
+                  if (!seeking || !v || !duration) return;
+                  const nextTime = computeSeekTime(e.clientX);
                   v.currentTime = nextTime;
                   lastUiTimeRef.current = nextTime;
                   setCurTime(nextTime);
+                  setSeeking(false);
+                  restoreAudioAfterSeek(v, wasPlayingBeforeSeekRef.current);
+                  e.currentTarget.releasePointerCapture?.(e.pointerId);
+                }}
+                onPointerCancel={() => {
+                  setSeeking(false);
                 }}
               >
                 <div className="relative h-1 w-full overflow-visible rounded-full bg-white/20 transition-all group-hover:h-1.5">
@@ -2234,9 +2837,15 @@ export default function PlayerModal({
                   />
                   <div
                     className="absolute inset-y-0 left-0 rounded-full bg-primary"
-                    style={{ width: `${duration > 0 ? Math.min(100, (curTime / duration) * 100) : 0}%` }}
+                    style={{
+                      width: `${duration > 0 ? Math.min(100, ((seeking ? seekPreviewTime : curTime) / duration) * 100) : 0}%`,
+                    }}
                   >
-                    <span className="absolute right-0 top-1/2 h-2.5 w-2.5 -translate-y-1/2 translate-x-1/2 rounded-full bg-white opacity-0 shadow transition-opacity group-hover:opacity-100" />
+                    <span
+                      className={`absolute right-0 top-1/2 h-2.5 w-2.5 -translate-y-1/2 translate-x-1/2 rounded-full bg-white shadow transition-opacity ${
+                        seeking ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                      }`}
+                    />
                   </div>
                 </div>
               </div>
@@ -2255,99 +2864,124 @@ export default function PlayerModal({
                     type="button"
                     onClick={handlePlayPrevEp}
                     disabled={!hasPrevEp}
-                    className="inline-flex h-7 items-center gap-1 rounded-md bg-white/10 px-1.5 text-[11px] text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-6 sm:text-[10px]"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-6 sm:w-6"
                     title="上一集 (P / [ / Shift+←)"
                   >
                     <SkipBack className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
-                    <span className="hidden sm:inline">上一集</span>
                   </button>
                   <button
                     type="button"
                     onClick={handlePlayNextEp}
                     disabled={!hasNextEp}
-                    className="inline-flex h-7 items-center gap-1 rounded-md bg-white/10 px-1.5 text-[11px] text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-6 sm:text-[10px]"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 disabled:opacity-35 sm:h-6 sm:w-6"
                     title="下一集 (N / ] / Shift+→)"
                   >
                     <SkipForward className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
-                    <span className="hidden sm:inline">下一集</span>
                   </button>
                   <span className="ml-0.5 shrink-0 tabular-nums text-[10px] text-white/75 sm:ml-1 sm:text-[10.5px]">
                     {formatClock(curTime)} / {formatClock(duration)}
                   </span>
                 </div>
 
-                <span className="hidden truncate text-white/40 2xl:inline">
-                  空格 暂停 · P/N 或 [/] 上下集 · ←/→ 快退快进 · S/D 调速 · H 清屏 · F/Enter 全屏
-                </span>
-
                 <div className="flex shrink-0 flex-wrap items-center justify-end gap-1 sm:flex-nowrap sm:gap-1.5">
-                  <span className="hidden tabular-nums text-white/55 lg:inline">
-                    {filteredDanmaku.length > 0 ? `${filteredDanmaku.length} 条弹幕` : '暂无弹幕'}
-                  </span>
-                  <div className="flex items-center gap-1">
+                  <form
+                    onSubmit={handleSendDanmaku}
+                    className="hidden w-52 items-center gap-1 rounded-full border border-white/15 bg-white/10 py-0.5 pl-2.5 pr-0.5 md:flex lg:w-64 xl:w-72"
+                  >
+                    <input
+                      type="text"
+                      value={danmakuDraft}
+                      onChange={(e) => setDanmakuDraft(e.target.value)}
+                      maxLength={100}
+                      placeholder={accountSignedIn ? '发条弹幕一起聊...' : '登录后可发弹幕...'}
+                      className="min-w-0 flex-1 bg-transparent text-[11px] text-white outline-none placeholder:text-white/45"
+                    />
+                    <button
+                      type="submit"
+                      disabled={sendingDanmaku || (accountSignedIn && !danmakuDraft.trim())}
+                      className="inline-flex h-5 shrink-0 items-center justify-center rounded-full bg-primary px-2.5 text-[10px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45"
+                      title={accountSignedIn ? '发送弹幕' : '登录发弹幕'}
+                    >
+                      {sendingDanmaku ? <Loader2 className="h-3 w-3 animate-spin" /> : '发送'}
+                    </button>
+                  </form>
+                  <div ref={volumeBoxRef} className="relative flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => {
-                        const v = videoRef.current;
-                        if (!v) return;
-                        v.muted = false;
-                        v.volume = v.volume === 0 ? 0.8 : 0;
+                        setShortcutHelpOpen(false);
+                        setVolumePopoverOpen((v) => !v);
                       }}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/10 text-white/90 hover:bg-white/20 sm:h-6 sm:w-6"
-                      title={muted ? '取消静音' : '静音'}
+                      className={`inline-flex h-7 w-7 items-center justify-center rounded-md text-white/90 hover:bg-white/20 sm:h-6 sm:w-6 ${
+                        volumePopoverOpen ? 'bg-white/25' : 'bg-white/10'
+                      }`}
+                      title={`点击调节音量 (${Math.round((muted ? 0 : volume) * 100)}%)`}
                     >
-                      {muted ? <VolumeX className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Volume2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
+                      {muted || volume === 0 ? <VolumeX className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Volume2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
                     </button>
-                    <div
-                      role="slider"
-                      aria-label="音量"
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={Math.round((muted ? 0 : volume) * 100)}
-                      tabIndex={0}
-                      onPointerDown={(e) => {
-                        e.currentTarget.setPointerCapture?.(e.pointerId);
-                        volumeDraggingRef.current = true;
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const val = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-                        const v = videoRef.current;
-                        if (v) {
-                          v.volume = val;
-                          v.muted = val === 0;
-                        }
-                        setVolume(val);
-                        setMuted(val === 0);
-                      }}
-                      onPointerMove={(e) => {
-                        if (!volumeDraggingRef.current) return;
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const val = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-                        const v = videoRef.current;
-                        if (v) {
-                          v.volume = val;
-                          v.muted = val === 0;
-                        }
-                        setVolume(val);
-                        setMuted(val === 0);
-                      }}
-                      onPointerUp={() => {
-                        volumeDraggingRef.current = false;
-                      }}
-                      onPointerCancel={() => {
-                        volumeDraggingRef.current = false;
-                      }}
-                      className="group relative hidden h-4 w-16 cursor-pointer touch-none items-center rounded-full outline-none sm:flex"
-                      title={`音量 ${Math.round((muted ? 0 : volume) * 100)}%`}
-                    >
-                      <div className="relative h-1 w-full overflow-visible rounded-full bg-white/20 transition-all group-hover:h-1.5">
+                    {volumePopoverOpen && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute bottom-full left-1/2 z-50 mb-2 flex w-11 -translate-x-1/2 flex-col items-center gap-2 rounded-xl border border-white/15 bg-zinc-900/95 px-2 py-2.5 shadow-2xl backdrop-blur-md"
+                      >
+                        <span className="tabular-nums text-[10px] font-medium text-white/85">
+                          {Math.round((muted ? 0 : volume) * 100)}%
+                        </span>
                         <div
-                          className="absolute inset-y-0 left-0 rounded-full bg-primary"
-                          style={{ width: `${Math.round((muted ? 0 : volume) * 100)}%` }}
+                          role="slider"
+                          aria-label="音量调节"
+                          aria-orientation="vertical"
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round((muted ? 0 : volume) * 100)}
+                          tabIndex={0}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture?.(e.pointerId);
+                            volumeVerticalDraggingRef.current = true;
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const val = 1 - Math.min(1, Math.max(0, (e.clientY - rect.top) / Math.max(1, rect.height)));
+                            applyVolume(val);
+                          }}
+                          onPointerMove={(e) => {
+                            if (!volumeVerticalDraggingRef.current) return;
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const val = 1 - Math.min(1, Math.max(0, (e.clientY - rect.top) / Math.max(1, rect.height)));
+                            applyVolume(val);
+                          }}
+                          onPointerUp={() => {
+                            volumeVerticalDraggingRef.current = false;
+                          }}
+                          onPointerCancel={() => {
+                            volumeVerticalDraggingRef.current = false;
+                          }}
+                          className="relative flex h-24 w-6 cursor-pointer touch-none justify-center py-0.5"
                         >
-                          <span className="absolute right-0 top-1/2 h-2.5 w-2.5 -translate-y-1/2 translate-x-1/2 rounded-full bg-white opacity-0 shadow transition-opacity group-hover:opacity-100" />
+                          <div className="relative h-full w-1.5 rounded-full bg-white/20">
+                            <div
+                              className="absolute inset-x-0 bottom-0 rounded-full bg-primary"
+                              style={{ height: `${Math.round((muted ? 0 : volume) * 100)}%` }}
+                            >
+                              <span className="absolute left-1/2 top-0 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow" />
+                            </div>
+                          </div>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (muted || volume === 0) {
+                              applyVolume(lastVolumeRef.current > 0 ? lastVolumeRef.current : 0.8, { toast: true });
+                            } else {
+                              applyVolume(0, { toast: true });
+                            }
+                          }}
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-white/10 text-white/85 hover:bg-white/20"
+                          title={muted || volume === 0 ? '恢复声音' : '静音'}
+                        >
+                          {muted || volume === 0 ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
+                        </button>
                       </div>
-                    </div>
+                    )}
                   </div>
                   <Select
                     value={videoQuality}
@@ -2355,8 +2989,11 @@ export default function PlayerModal({
                     theme="dark"
                     align="right"
                     placement="top"
-                    title="源站清晰度切换"
-                    className="h-7 border-transparent bg-white/10 px-1.5 text-[10.5px] font-medium text-white/90 hover:bg-white/20 sm:h-6 sm:px-2"
+                    iconOnly
+                    activeDot={videoQuality !== 'auto'}
+                    icon={<Monitor className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
+                    title="分辨率"
+                    className="h-7 w-7 border-transparent bg-white/10 p-0 text-white/90 hover:bg-white/20 sm:h-6 sm:w-6"
                     options={VIDEO_QUALITY_OPTIONS}
                   />
                   <Select
@@ -2365,8 +3002,11 @@ export default function PlayerModal({
                     theme="dark"
                     align="right"
                     placement="top"
-                    title="实时画质增强（WebGL CAS / 漫剧超分 / SVG 锐化）"
-                    className="hidden h-7 border-transparent bg-white/10 px-2 text-[10.5px] font-medium text-white/90 hover:bg-white/20 sm:inline-flex sm:h-6 sm:px-2"
+                    iconOnly
+                    activeDot={enhanceMode !== 'off'}
+                    icon={<Wand2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
+                    title="画质优化"
+                    className="inline-flex h-7 w-7 border-transparent bg-white/10 p-0 text-white/90 hover:bg-white/20 sm:h-6 sm:w-6"
                     options={ENHANCE_MODE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
                   />
                   <Select
@@ -2375,10 +3015,61 @@ export default function PlayerModal({
                     theme="dark"
                     align="right"
                     placement="top"
+                    iconOnly
+                    activeDot={speed !== 1}
+                    icon={<Gauge className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
                     title="倍速 (S/D)"
-                    className="h-7 border-transparent bg-white/10 px-1.5 text-[10.5px] font-medium tabular-nums text-white/90 hover:bg-white/20 sm:h-6 sm:px-2"
+                    className="h-7 w-7 border-transparent bg-white/10 p-0 text-white/90 hover:bg-white/20 sm:h-6 sm:w-6"
                     options={SPEEDS.map((s) => ({ value: s, label: `${s}x` }))}
                   />
+                  <div ref={shortcutBoxRef} className="relative hidden md:inline-flex">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVolumePopoverOpen(false);
+                        setShortcutHelpOpen((v) => !v);
+                      }}
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded-md text-white/90 hover:bg-white/20 ${
+                        shortcutHelpOpen ? 'bg-white/25' : 'bg-white/10'
+                      }`}
+                      title="快捷键指南 (?)"
+                    >
+                      <Info className="h-3 w-3" />
+                    </button>
+                    {shortcutHelpOpen && (
+                      <div
+                        data-allow-scroll="true"
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute bottom-full right-0 z-50 mb-2 w-72 rounded-xl border border-white/15 bg-zinc-900/95 p-3.5 text-[11px] text-white/85 shadow-2xl backdrop-blur-md"
+                      >
+                        <div className="mb-2.5 flex items-center justify-between border-b border-white/10 pb-2">
+                          <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                            <Info className="h-3.5 w-3.5 text-primary" />
+                            播放器快捷键指南
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShortcutHelpOpen(false)}
+                            className="rounded p-0.5 text-zinc-400 hover:bg-white/10 hover:text-white"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between"><span>播放 / 暂停</span><kbd className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[10px]">Space</kbd></div>
+                          <div className="flex items-center justify-between"><span>快退 / 快进 5 秒</span><kbd className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[10px]">← / →</kbd></div>
+                          <div className="flex items-center justify-between"><span>长按临时倍速</span><kbd className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[10px]">长按 →</kbd></div>
+                          <div className="flex items-center justify-between"><span>调节音量 (±5%)</span><kbd className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[10px]">↑ / ↓ / 滚轮</kbd></div>
+                          <div className="flex items-center justify-between"><span>上一集 / 下一集</span><kbd className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[10px]">P/N · [/] · Shift+←/→</kbd></div>
+                          <div className="flex items-center justify-between"><span>减速 / 加速</span><kbd className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[10px]">S / D</kbd></div>
+                          <div className="flex items-center justify-between"><span>全屏播放</span><kbd className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[10px]">F / Enter / 双击</kbd></div>
+                          <div className="flex items-center justify-between"><span>清屏模式</span><kbd className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[10px]">H</kbd></div>
+                          <div className="flex items-center justify-between"><span>快捷键指南</span><kbd className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[10px]">?</kbd></div>
+                          <div className="flex items-center justify-between"><span>退出全屏 / 关闭</span><kbd className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[10px]">Esc</kbd></div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={toggleFullscreen}
@@ -2537,33 +3228,108 @@ export default function PlayerModal({
           {sideTab === 'episodes' && (
             <>
               {seasons.length > 1 && (
-                <div className="flex flex-wrap gap-1.5 border-b border-white/10 px-3 py-2.5">
-                  {seasons.map((s) => {
-                    const isCurrent = s.series_id === detail?.series_id;
-                    const reserved = reservedIds.has(s.series_id);
-                    return (
+                <div className="space-y-2 border-b border-white/10 px-3 py-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10.5px] font-medium text-zinc-400">多季切换</span>
+                    {seasons.some((s) => !s.upcoming) && (
                       <button
-                        key={s.series_id}
                         type="button"
                         onClick={() => {
-                          if (s.upcoming) handleToggleReserveSeason(s);
-                          else handleSwitchTargetDrama(s);
+                          setSeasonBatchOpen((open) => {
+                            const next = !open;
+                            if (next && selectedSeasonIds.size === 0) {
+                              setSelectedSeasonIds(new Set(seasons.filter((s) => !s.upcoming).map((s) => s.series_id)));
+                            }
+                            return next;
+                          });
                         }}
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-medium transition-colors ${
-                          isCurrent
-                            ? 'bg-primary text-white'
-                            : s.upcoming
-                            ? reserved
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'border border-dashed border-white/20 bg-white/5 text-zinc-300 hover:bg-white/10'
-                            : 'bg-white/8 text-zinc-200 hover:bg-white/15'
-                        }`}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
                       >
-                        <span>{s.label || s.series_title}</span>
-                        {s.upcoming && <span className="text-[9.5px] opacity-80">{reserved ? '已约' : '待上线'}</span>}
+                        <Download className="h-3 w-3" />
+                        {seasonBatchOpen ? '收起批量' : '按季批量下载'}
                       </button>
-                    );
-                  })}
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {seasons.map((s) => {
+                      const isCurrent = s.series_id === detail?.series_id;
+                      const reserved = reservedIds.has(s.series_id);
+                      const checked = selectedSeasonIds.has(s.series_id);
+                      return (
+                        <button
+                          key={s.series_id}
+                          type="button"
+                          onClick={() => {
+                            if (seasonBatchOpen) {
+                              if (!s.upcoming) handleToggleBatchSeason(s.series_id);
+                              return;
+                            }
+                            if (s.upcoming) handleToggleReserveSeason(s);
+                            else handleSwitchTargetDrama(s);
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-medium transition-colors ${
+                            seasonBatchOpen
+                              ? s.upcoming
+                                ? 'cursor-not-allowed border border-dashed border-white/15 bg-white/5 text-zinc-500'
+                                : checked
+                                ? 'bg-primary text-white ring-1 ring-primary'
+                                : 'bg-white/8 text-zinc-300 hover:bg-white/15'
+                              : isCurrent
+                              ? 'bg-primary text-white'
+                              : s.upcoming
+                              ? reserved
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'border border-dashed border-white/20 bg-white/5 text-zinc-300 hover:bg-white/10'
+                              : 'bg-white/8 text-zinc-200 hover:bg-white/15'
+                          }`}
+                        >
+                          <span>{s.label || s.series_title}</span>
+                          {s.upcoming && <span className="text-[9.5px] opacity-80">{reserved ? '已约' : '待上线'}</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {seasonBatchOpen && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/5 px-2.5 py-2 text-[10.5px]">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={batchDownloading}
+                          onClick={() => setSelectedSeasonIds(new Set(seasons.filter((s) => !s.upcoming).map((s) => s.series_id)))}
+                          className="text-zinc-300 hover:text-white disabled:opacity-40"
+                        >
+                          全选已上线
+                        </button>
+                        <button
+                          type="button"
+                          disabled={batchDownloading}
+                          onClick={() => setSelectedSeasonIds(new Set())}
+                          className="text-zinc-400 hover:text-white disabled:opacity-40"
+                        >
+                          清空
+                        </button>
+                      </div>
+                      {batchDownloading ? (
+                        <button
+                          type="button"
+                          onClick={() => { batchAbortRef.current = true; }}
+                          className="inline-flex items-center gap-1 rounded bg-red-500/80 px-2.5 py-1 font-medium text-white hover:bg-red-500"
+                        >
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          停止 ({batchProgress.done}/{batchProgress.total})
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={selectedSeasonIds.size === 0}
+                          onClick={handleBatchDownloadSeasons}
+                          className="rounded bg-primary px-2.5 py-1 font-medium text-white hover:opacity-90 disabled:opacity-40"
+                        >
+                          加入队列（{selectedSeasonIds.size} 季）
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
               {detail?.intro && (
@@ -2731,37 +3497,139 @@ export default function PlayerModal({
           )}
 
           {sideTab === 'comments' && (
-            <div className="flex-1 overflow-y-auto p-3">
-              {loadingComments ? (
-                <div className="flex items-center justify-center py-10 text-xs text-zinc-400">
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin text-primary" />
-                  正在加载公开评论...
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex-1 overflow-y-auto p-3">
+                {loadingComments ? (
+                  <div className="flex items-center justify-center py-10 text-xs text-zinc-400">
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin text-primary" />
+                    正在加载公开评论...
+                  </div>
+                ) : comments.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-zinc-500">
+                    暂无公开剧评或本集评论，来发第一条吧
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {comments.map((c) => {
+                      const liked = likedCommentIds.has(c.id);
+                      return (
+                        <div key={c.id} className="rounded-lg border border-white/10 bg-white/[0.04] p-2.5 text-xs">
+                          <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+                            <span className="truncate font-medium text-zinc-200">{c.author}</span>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setReplyTarget({ id: c.id, author: c.author })}
+                                className="inline-flex items-center gap-0.5 text-zinc-400 transition-colors hover:text-white"
+                                title="回复这条评论"
+                              >
+                                <Reply className="h-3 w-3" />
+                                回复
+                              </button>
+                              <button
+                                type="button"
+                                disabled={likingCommentId === c.id}
+                                onClick={() => handleToggleLikeComment(c)}
+                                className={`inline-flex items-center gap-0.5 tabular-nums transition-colors ${
+                                  liked ? 'text-primary' : 'text-zinc-400 hover:text-white'
+                                }`}
+                                title={liked ? '取消点赞' : '点赞'}
+                              >
+                                <ThumbsUp className={`h-3 w-3 ${liked ? 'fill-current' : ''}`} />
+                                {c.likes}
+                              </button>
+                            </div>
+                          </div>
+                          <p className="leading-relaxed text-zinc-300">{c.content}</p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <form onSubmit={handlePostComment} className="shrink-0 space-y-2 border-t border-white/10 bg-zinc-950/60 p-3">
+                {replyTarget && (
+                  <div className="flex items-center justify-between rounded-md bg-primary/15 px-2 py-1 text-[10.5px] text-primary">
+                    <span className="truncate">回复 @{replyTarget.author}</span>
+                    <button
+                      type="button"
+                      onClick={() => setReplyTarget(null)}
+                      className="ml-2 shrink-0 hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={commentDraft}
+                    onChange={(e) => setCommentDraft(e.target.value)}
+                    maxLength={1000}
+                    placeholder={
+                      accountSignedIn
+                        ? replyTarget
+                          ? `回复 @${replyTarget.author}...`
+                          : '写下你的评论...'
+                        : '登录后发表评论与回复...'
+                    }
+                    className="flex-1 rounded-md border border-white/15 bg-black/40 px-2.5 py-1.5 text-xs text-white outline-none placeholder:text-zinc-500 focus:border-primary/60"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingComment || (accountSignedIn && !commentDraft.trim())}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary px-2.5 py-1.5 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-45"
+                  >
+                    {sendingComment ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3 w-3" />}
+                    {accountSignedIn ? '发布' : '登录'}
+                  </button>
                 </div>
-              ) : comments.length === 0 ? (
-                <div className="py-10 text-center text-xs text-zinc-500">
-                  暂无公开剧评或本集评论
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {comments.map((c) => (
-                    <div key={c.id} className="rounded-lg border border-white/10 bg-white/[0.04] p-2.5 text-xs">
-                      <div className="mb-1 flex items-center justify-between text-[11px] text-zinc-400">
-                        <span className="truncate font-medium text-zinc-200">{c.author}</span>
-                        <span className="inline-flex shrink-0 items-center gap-0.5 tabular-nums">
-                          <ThumbsUp className="h-3 w-3" />
-                          {c.likes}
-                        </span>
-                      </div>
-                      <p className="leading-relaxed text-zinc-300">{c.content}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
+              </form>
             </div>
           )}
 
           {sideTab === 'danmaku' && (
             <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4 text-xs">
+              <form onSubmit={handleSendDanmaku} className="space-y-2 rounded-lg border border-white/10 bg-white/[0.04] p-2.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-zinc-200">发送本集弹幕</span>
+                  <span className="font-mono text-[10px] text-primary">{formatClock(curTime)}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {DANMAKU_COLORS.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => setDanmakuColor(hex)}
+                      title={`颜色 ${hex}`}
+                      style={{ backgroundColor: hex }}
+                      className={`h-4 w-4 rounded-full transition-transform ${
+                        danmakuColor === hex ? 'scale-110 ring-2 ring-primary ring-offset-1 ring-offset-zinc-900' : 'opacity-75 hover:opacity-100'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={danmakuDraft}
+                    onChange={(e) => setDanmakuDraft(e.target.value)}
+                    maxLength={100}
+                    placeholder={accountSignedIn ? '输入弹幕（最多 100 字）...' : '登录后可发送弹幕...'}
+                    className="flex-1 rounded-md border border-white/15 bg-black/40 px-2.5 py-1.5 text-xs text-white outline-none placeholder:text-zinc-500 focus:border-primary/60"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingDanmaku || (accountSignedIn && !danmakuDraft.trim())}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary px-2.5 py-1.5 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-45"
+                  >
+                    {sendingDanmaku ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3 w-3" />}
+                    {accountSignedIn ? '发送' : '登录发弹幕'}
+                  </button>
+                </div>
+              </form>
+
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 font-medium text-zinc-200">
                   <SlidersHorizontal className="h-3.5 w-3.5 text-primary" />
@@ -2844,12 +3712,31 @@ export default function PlayerModal({
                 )}
               </div>
 
-              {filteredDanmaku.length > 0 && (
-                <div className="space-y-2 border-t border-white/10 pt-3">
-                  <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                    <span className="font-medium text-zinc-200">弹幕时间轴（点击跳转）</span>
-                    <span className="tabular-nums">{filteredDanmaku.length} 条</span>
+              <div className="space-y-2 border-t border-white/10 pt-3">
+                <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                  <span className="font-medium text-zinc-200">弹幕时间轴（点击跳转）</span>
+                  <div className="flex items-center gap-2">
+                    <span className="tabular-nums">
+                      {danmakuLoading
+                        ? '加载中...'
+                        : filteredDanmaku.length > 0
+                        ? `已加载 ${filteredDanmaku.length} 条`
+                        : danmakuSource === 'error'
+                        ? '加载失败'
+                        : '本集暂无弹幕'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={danmakuLoading || !detail?.series_id || !currentEp?.vid}
+                      onClick={() => fetchEpisodeDanmaku(detail?.series_id, currentEp?.vid)}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded bg-white/10 text-zinc-300 hover:bg-white/20 hover:text-white disabled:opacity-40"
+                      title="刷新本集弹幕"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${danmakuLoading ? 'animate-spin' : ''}`} />
+                    </button>
                   </div>
+                </div>
+                {filteredDanmaku.length > 0 && (
                   <div className="max-h-56 space-y-1 overflow-y-auto pr-1">
                     {filteredDanmaku.slice(0, 120).map((d) => (
                       <button
@@ -2868,8 +3755,8 @@ export default function PlayerModal({
                       </button>
                     ))}
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           )}
         </aside>

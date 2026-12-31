@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Heart, Play, Flame, Copy } from 'lucide-react';
 import { inferDramaSource, SOURCE_NAME_MAP } from '../lib/api';
-import { isCoverBroken, markCoverBroken, markCoverLoaded } from '../lib/coverCache';
+import { getCoverFallbackUrl, isCoverBroken, markCoverBroken, markCoverLoaded } from '../lib/coverCache';
 import { parseSeasonInfo } from '../lib/storage';
 import ContextMenu from './ContextMenu.jsx';
 
@@ -22,9 +22,11 @@ export default function DramaCard({
   const source = inferDramaSource(drama);
   const seasonInfo = parseSeasonInfo(drama.series_title);
   const [menu, setMenu] = useState(null);
+  const [coverSrc, setCoverSrc] = useState(drama.cover || '');
   const [imgError, setImgError] = useState(() => isCoverBroken(drama.cover));
 
   useEffect(() => {
+    setCoverSrc(drama.cover || '');
     setImgError(isCoverBroken(drama.cover));
   }, [drama.cover]);
 
@@ -41,17 +43,22 @@ export default function DramaCard({
       >
         {/* 无框悬浮海报主体 */}
         <div className="relative aspect-[3/4] w-full overflow-hidden rounded-xl bg-muted ring-1 ring-border/70 shadow-sm transition-all duration-300 ease-out group-hover:-translate-y-1 group-hover:shadow-xl group-hover:shadow-black/25 group-hover:ring-primary/50">
-          {drama.cover && !imgError ? (
+          {coverSrc && !imgError ? (
             <img
-              src={drama.cover}
+              src={coverSrc}
               alt={drama.series_title}
               loading="lazy"
               decoding="async"
               fetchPriority="low"
               referrerPolicy="no-referrer"
-              onLoad={() => markCoverLoaded(drama.cover)}
+              onLoad={() => markCoverLoaded(coverSrc)}
               onError={() => {
-                markCoverBroken(drama.cover);
+                const fb = getCoverFallbackUrl(coverSrc);
+                if (fb && fb !== coverSrc && !isCoverBroken(fb)) {
+                  setCoverSrc(fb);
+                  return;
+                }
+                markCoverBroken(coverSrc);
                 setImgError(true);
               }}
               className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.06]"

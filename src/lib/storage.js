@@ -10,6 +10,7 @@ const MAX_BACKUP_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_PREFS = {
   theme: 'system', // 'dark' | 'light' | 'ink' | 'system'
   playbackSpeed: 1,
+  volume: 1,
   videoQuality: 'auto', // 'auto' | '1080p' | '720p' | '540p' | '480p' | '360p'
   videoEnhanceMode: 'off', // 'off' | 'cas' | 'anime4k' | 'css-sharp' | 'css-vivid'
   videoEnhanceStrength: 0.6, // 0.2 ~ 1.0
@@ -18,6 +19,8 @@ export const DEFAULT_PREFS = {
   danmakuOpacity: 0.85,
   danmakuFontSize: 16,
   danmakuBlockedWords: [],
+  defaultSearchSource: 'all',
+  tvLargeScale: false,
   sidebarCollapsed: false,
   sidebarVisible: {
     browse: true,

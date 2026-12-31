@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Flame, Search, Clock, Play, LogOut } from 'lucide-react';
-import { getFavorites, toggleFavorite } from '../lib/storage';
+import { Flame, Search, Clock, Play, LogOut, Type } from 'lucide-react';
+import { getFavorites, getPrefs, savePrefs, toggleFavorite } from '../lib/storage';
 import { isAndroidTvNative, setAndroidImmersiveFullscreen, setManualTvMode } from '../lib/nativePlayer';
 import { focusFirstIn, useTvNavigation } from './useTvNavigation';
 import TvHomePage from './TvHomePage.jsx';
@@ -23,6 +23,7 @@ export default function TvApp() {
   const [activeTab, setActiveTab] = useState('home');
   const [selectedDrama, setSelectedDrama] = useState(null);
   const [favorites, setFavorites] = useState(() => getFavorites());
+  const [largeScale, setLargeScale] = useState(() => Boolean(getPrefs().tvLargeScale));
   const [clock, setClock] = useState(() => formatClockNow());
   const [toast, setToast] = useState('');
 
@@ -143,6 +144,24 @@ export default function TvApp() {
           <button
             type="button"
             data-tv-focusable="true"
+            onClick={() => {
+              const next = !largeScale;
+              setLargeScale(next);
+              savePrefs({ tvLargeScale: next });
+              showToast(next ? '已切换至远距离大字模式' : '已切换回标准视图');
+            }}
+            className={`tv-focusable inline-flex h-11 items-center gap-1.5 rounded-xl border px-4 text-sm font-medium ${
+              largeScale
+                ? 'border-primary/60 bg-primary/20 text-white'
+                : 'border-white/15 bg-zinc-900 text-zinc-200'
+            }`}
+          >
+            <Type className="h-4 w-4" />
+            {largeScale ? '大字模式' : '标准字号'}
+          </button>
+          <button
+            type="button"
+            data-tv-focusable="true"
             onClick={() => setManualTvMode(false)}
             className="tv-focusable inline-flex h-11 items-center gap-1.5 rounded-xl border border-white/15 bg-zinc-900 px-4 text-sm font-medium text-zinc-200"
           >
@@ -157,18 +176,20 @@ export default function TvApp() {
         {selectedDrama ? (
           <TvPlayerPage
             drama={selectedDrama}
+            largeScale={largeScale}
             isFavorited={favoriteIds.has(selectedDrama.series_id)}
             onToggleFavorite={handleToggleFavorite}
             onSwitchDrama={(next) => setSelectedDrama(next)}
             onBack={() => setSelectedDrama(null)}
           />
         ) : activeTab === 'home' ? (
-          <TvHomePage onSelectDrama={setSelectedDrama} />
+          <TvHomePage onSelectDrama={setSelectedDrama} largeScale={largeScale} />
         ) : activeTab === 'search' ? (
-          <TvSearchPage onSelectDrama={setSelectedDrama} />
+          <TvSearchPage onSelectDrama={setSelectedDrama} largeScale={largeScale} />
         ) : (
           <TvHistoryPage
             favorites={favorites}
+            largeScale={largeScale}
             onToggleFavorite={handleToggleFavorite}
             onSelectDrama={setSelectedDrama}
           />

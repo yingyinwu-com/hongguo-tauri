@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { Search, Delete, Trash2, Loader2, Flame, AlertCircle } from 'lucide-react';
 import { searchAllSources } from '../lib/api';
+import { getCoverFallbackUrl } from '../lib/coverCache';
 import { clearSearchHistory, getSearchHistory, pushSearchHistory } from '../lib/storage';
 
 const HOT_KEYWORDS = [
@@ -10,7 +11,7 @@ const HOT_KEYWORDS = [
 
 const ALPHA_KEYS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split('');
 
-export default function TvSearchPage({ onSelectDrama }) {
+export default function TvSearchPage({ onSelectDrama, largeScale = false }) {
   const [keyword, setKeyword] = useState('');
   const [activeKeyword, setActiveKeyword] = useState('');
   const [history, setHistory] = useState(() => getSearchHistory());
@@ -189,7 +190,13 @@ export default function TvSearchPage({ onSelectDrama }) {
           <h2 className="text-lg font-bold text-zinc-200">
             「{activeKeyword}」共找到 {results.length} 部
           </h2>
-          <div className="grid grid-cols-3 gap-5 md:grid-cols-4 lg:grid-cols-5">
+          <div
+            className={`grid ${
+              largeScale
+                ? 'grid-cols-2 gap-6 md:grid-cols-3 lg:grid-cols-4'
+                : 'grid-cols-3 gap-5 md:grid-cols-4 lg:grid-cols-5'
+            }`}
+          >
             {results.map((item) => (
               <button
                 key={item.series_id}
@@ -205,6 +212,15 @@ export default function TvSearchPage({ onSelectDrama }) {
                       alt={item.series_title}
                       loading="lazy"
                       referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const fb = getCoverFallbackUrl(e.currentTarget.src);
+                        if (fb && !e.currentTarget.dataset.fbTried) {
+                          e.currentTarget.dataset.fbTried = '1';
+                          e.currentTarget.src = fb;
+                        } else {
+                          e.currentTarget.style.visibility = 'hidden';
+                        }
+                      }}
                       className="h-full w-full object-cover"
                     />
                   ) : (
@@ -219,10 +235,16 @@ export default function TvSearchPage({ onSelectDrama }) {
                   )}
                 </div>
                 <div className="flex flex-1 flex-col justify-center gap-1 px-3.5 py-3">
-                  <span className="line-clamp-1 text-[16px] font-semibold text-zinc-100">
+                  <span
+                    className={
+                      largeScale
+                        ? 'line-clamp-2 text-[20px] font-bold leading-snug text-zinc-100'
+                        : 'line-clamp-1 text-[16px] font-semibold text-zinc-100'
+                    }
+                  >
                     {item.series_title}
                   </span>
-                  <span className="line-clamp-1 text-xs text-zinc-400">
+                  <span className={`line-clamp-1 text-zinc-400 ${largeScale ? 'text-sm' : 'text-xs'}`}>
                     {(item.tags || []).slice(0, 2).join(' · ') || '按确定开始播放'}
                   </span>
                 </div>

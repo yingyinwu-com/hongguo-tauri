@@ -72,6 +72,51 @@ async fn search_dramas(
 }
 
 #[tauri::command]
+async fn search_suggest(keyword: String) -> Result<hongguo::SearchSuggestResponse, String> {
+    app_search::fetch_search_suggest(&keyword).await
+}
+
+#[tauri::command]
+async fn prewarm_device_identity() -> bool {
+    app_search::get_device_identity().await.is_ok()
+}
+
+#[tauri::command]
+async fn send_danmaku(
+    series_id: String,
+    vid: String,
+    time_sec: f64,
+    text: String,
+    color: Option<String>,
+) -> Result<community::DanmakuItem, String> {
+    let offset_ms = (time_sec.max(0.0) * 1000.0).round() as u64;
+    account::account_send_danmaku(&series_id, &vid, offset_ms, &text, color.as_deref()).await
+}
+
+#[tauri::command]
+async fn post_comment(
+    series_id: String,
+    vid: String,
+    text: String,
+    reply_to_comment_id: Option<String>,
+    reply_to_reply_id: Option<String>,
+) -> Result<community::CommentItem, String> {
+    account::account_post_comment(
+        &series_id,
+        &vid,
+        &text,
+        reply_to_comment_id.as_deref(),
+        reply_to_reply_id.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn like_comment(comment_id: String, like: bool) -> Result<(), String> {
+    account::account_like_comment(&comment_id, like).await
+}
+
+#[tauri::command]
 async fn get_series_detail(series_id: String) -> Result<SeriesDetailResponse, String> {
     if let Some((ts, cached)) = detail_cache().lock().await.get(&series_id).cloned() {
         if ts.elapsed() < DETAIL_CACHE_TTL {
@@ -84,8 +129,11 @@ async fn get_series_detail(series_id: String) -> Result<SeriesDetailResponse, St
         multi_source::get_hema_detail(&series_id).await
     } else {
         match app_playback::fetch_app_episode_list(&series_id).await {
-            Ok(detail) => Ok(detail),
-            Err(_) => hongguo::fetch_series_detail(&series_id).await,
+            Ok(detail) if !detail.episodes.is_empty() => Ok(detail),
+            app_res => match hongguo::fetch_series_detail(&series_id).await {
+                Ok(web_detail) if !web_detail.episodes.is_empty() => Ok(web_detail),
+                _ => app_res,
+            },
         }
     }?;
     {
@@ -480,6 +528,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             browse_catalog,
             search_dramas,
+            search_suggest,
+            prewarm_device_identity,
+            send_danmaku,
+            post_comment,
+            like_comment,
             get_series_detail,
             get_play_url,
             ffmpeg_status,

@@ -18,12 +18,16 @@ export default function Select({
   align = 'left', // left | right
   placement = 'bottom', // bottom | top
   fullWidth = false,
+  icon = null,
+  iconOnly = false,
+  activeDot = false,
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
 
   const selected = options.find((o) => String(o.value) === String(value)) || options[0];
   const isDark = theme === 'dark';
+  const resolvedTitle = iconOnly && title ? `${title}：${selected?.label ?? value}` : title;
 
   useEffect(() => {
     if (!open) return undefined;
@@ -44,11 +48,14 @@ export default function Select({
   }, [open]);
 
   return (
-    <div ref={rootRef} className={`relative ${fullWidth ? 'flex w-full' : 'inline-flex'}`} title={title}>
+    <div ref={rootRef} className={`relative ${fullWidth ? 'flex w-full' : 'inline-flex'}`} title={resolvedTitle}>
       <button
         type="button"
+        aria-label={resolvedTitle}
         onClick={() => setOpen((v) => !v)}
-        className={`inline-flex items-center justify-between gap-1.5 rounded-md border text-xs transition-colors outline-none focus:ring-2 focus:ring-primary/40 ${
+        className={`relative inline-flex items-center rounded-md border text-xs transition-colors outline-none focus:ring-2 focus:ring-primary/40 ${
+          iconOnly ? 'justify-center' : 'justify-between gap-1.5'
+        } ${
           fullWidth ? 'w-full' : ''
         } ${
           isDark
@@ -56,13 +63,27 @@ export default function Select({
             : 'border-border bg-card text-foreground hover:bg-accent'
         } ${className}`}
       >
-        <span className="truncate">{selected?.label ?? value}</span>
-        <ChevronDown className={`h-3 w-3 shrink-0 opacity-70 transition-transform ${open ? 'rotate-180' : ''}`} />
+        {iconOnly ? (
+          <>
+            {icon}
+            {activeDot && (
+              <span className="pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-primary" />
+            )}
+          </>
+        ) : (
+          <>
+            {icon}
+            <span className="truncate">{selected?.label ?? value}</span>
+            <ChevronDown className={`h-3 w-3 shrink-0 opacity-70 transition-transform ${open ? 'rotate-180' : ''}`} />
+          </>
+        )}
       </button>
 
       {open && (
         <div
-          className={`absolute z-[60] max-h-64 min-w-full overflow-y-auto rounded-xl border p-1 shadow-2xl animate-page-in ${
+          className={`absolute z-[60] max-h-64 overflow-y-auto rounded-xl border p-1 shadow-2xl animate-page-in ${
+            iconOnly ? 'min-w-[108px]' : 'min-w-full'
+          } ${
             placement === 'top' ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
           } ${
             align === 'right' ? 'right-0' : 'left-0'

@@ -25,3 +25,21 @@ export function markCoverBroken(url) {
 export function markCoverLoaded(url) {
   touch(url, 'ok');
 }
+
+export function clearCoverCache() {
+  stateMap.clear();
+}
+
+export function getCoverFallbackUrl(url) {
+  const s = String(url || '').trim();
+  if (!s) return '';
+  if (s.includes('~tplv-') && /\.(?:webp|heic|heif)(\?|$)/i.test(s)) {
+    const next = s.replace(/\.(?:webp|heic|heif)(\?|$)/i, '.jpeg$1');
+    return next !== s ? next : '';
+  }
+  if (/\.webp(\?|$)/i.test(s)) {
+    const next = s.replace(/\.webp(\?|$)/i, '.jpeg$1');
+    return next !== s ? next : '';
+  }
+  return '';
+}

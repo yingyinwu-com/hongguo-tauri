@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Flame, Loader2, AlertCircle, ChevronLeft, ChevronRight } from 'lucide-react';
 import { browseCatalog } from '../lib/api';
+import { getCoverFallbackUrl } from '../lib/coverCache';
 
 const TV_CATEGORIES = [
   { id: 'hot-drama', label: '综合热播' },
@@ -12,7 +13,7 @@ const TV_CATEGORIES = [
   { id: 'ai-drama', label: 'AI 剧库' },
 ];
 
-export default function TvHomePage({ onSelectDrama }) {
+export default function TvHomePage({ onSelectDrama, largeScale = false }) {
   const [category, setCategory] = useState('hot-drama');
   const [page, setPage] = useState(1);
   const [data, setData] = useState({ results: [], total_pages: 1 });
@@ -96,7 +97,13 @@ export default function TvHomePage({ onSelectDrama }) {
           当前分类暂无可播剧集
         </div>
       ) : (
-        <div className="grid grid-cols-3 gap-5 md:grid-cols-4 lg:grid-cols-5">
+        <div
+          className={`grid ${
+            largeScale
+              ? 'grid-cols-2 gap-6 md:grid-cols-3 lg:grid-cols-4'
+              : 'grid-cols-3 gap-5 md:grid-cols-4 lg:grid-cols-5'
+          }`}
+        >
           {items.map((item) => (
             <button
               key={item.series_id}
@@ -112,6 +119,15 @@ export default function TvHomePage({ onSelectDrama }) {
                     alt={item.series_title}
                     loading="lazy"
                     referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const fb = getCoverFallbackUrl(e.currentTarget.src);
+                      if (fb && !e.currentTarget.dataset.fbTried) {
+                        e.currentTarget.dataset.fbTried = '1';
+                        e.currentTarget.src = fb;
+                      } else {
+                        e.currentTarget.style.visibility = 'hidden';
+                      }
+                    }}
                     className="h-full w-full object-cover"
                   />
                 ) : (
@@ -147,10 +163,16 @@ export default function TvHomePage({ onSelectDrama }) {
                 )}
               </div>
               <div className="flex flex-1 flex-col justify-center gap-1 px-3.5 py-3">
-                <span className="line-clamp-1 text-[16px] font-semibold text-zinc-100">
+                <span
+                  className={
+                    largeScale
+                      ? 'line-clamp-2 text-[20px] font-bold leading-snug text-zinc-100'
+                      : 'line-clamp-1 text-[16px] font-semibold text-zinc-100'
+                  }
+                >
                   {item.series_title}
                 </span>
-                <span className="line-clamp-1 text-xs text-zinc-400">
+                <span className={`line-clamp-1 text-zinc-400 ${largeScale ? 'text-sm' : 'text-xs'}`}>
                   {(item.tags || []).slice(0, 2).join(' · ') || '按确定开始播放'}
                 </span>
               </div>

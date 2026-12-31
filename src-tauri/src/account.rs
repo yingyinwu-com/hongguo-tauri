@@ -43,6 +43,14 @@ fn session_file() -> PathBuf {
     crate::ffmpeg::data_dir().join("account-session.json")
 }
 
+fn session_backup_file() -> PathBuf {
+    crate::ffmpeg::data_dir().join("account-session.json.bak")
+}
+
+fn session_temp_file() -> PathBuf {
+    crate::ffmpeg::data_dir().join("account-session.json.tmp")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccountProfile {
     pub id: String,
@@ -243,8 +251,8 @@ fn runtime() -> &'static Mutex<AccountRuntime> {
     })
 }
 
-fn load_creds() -> Option<StoredCredentials> {
-    let content = std::fs::read_to_string(session_file()).ok()?;
+fn read_valid_creds_from(path: &std::path::Path) -> Option<StoredCredentials> {
+    let content = std::fs::read_to_string(path).ok()?;
     let creds: StoredCredentials = serde_json::from_str(&content).ok()?;
     if creds.cookie.trim().is_empty() && creds.token.trim().is_empty() {
         return None;
@@ -252,13 +260,63 @@ fn load_creds() -> Option<StoredCredentials> {
     Some(creds)
 }
 
-fn save_creds(creds: &StoredCredentials) -> Result<(), String> {
+fn save_creds_to_paths(
+    creds: &StoredCredentials,
+    main_path: &std::path::Path,
+    bak_path: &std::path::Path,
+    tmp_path: &std::path::Path,
+) -> Result<(), String> {
+    use std::io::Write;
+    if let Some(parent) = main_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建账号目录失败: {e}"))?;
+    }
     let data = serde_json::to_string_pretty(creds).map_err(|e| e.to_string())?;
-    std::fs::write(session_file(), data).map_err(|e| format!("保存登录状态失败: {e}"))
+    {
+        let mut f = std::fs::File::create(tmp_path).map_err(|e| format!("写入临时登录文件失败: {e}"))?;
+        f.write_all(data.as_bytes()).map_err(|e| format!("写入登录状态失败: {e}"))?;
+        let _ = f.sync_all();
+    }
+    // 落盘后立即回读校验完整性，防止异常截断导致下次启动掉登录
+    if read_valid_creds_from(tmp_path).is_none() {
+        let _ = std::fs::remove_file(tmp_path);
+        return Err("登录状态校验失败，请重试".to_string());
+    }
+    if main_path.exists() && read_valid_creds_from(main_path).is_some() {
+        let _ = std::fs::copy(main_path, bak_path);
+    }
+    if std::fs::rename(tmp_path, main_path).is_err() {
+        std::fs::copy(tmp_path, main_path).map_err(|e| format!("保存登录状态失败: {e}"))?;
+        if read_valid_creds_from(main_path).is_none() {
+            return Err("保存登录状态后校验失败".to_string());
+        }
+        let _ = std::fs::remove_file(tmp_path);
+    }
+    let _ = std::fs::write(bak_path, data.as_bytes());
+    Ok(())
+}
+
+fn load_creds() -> Option<StoredCredentials> {
+    let main = session_file();
+    if let Some(creds) = read_valid_creds_from(&main) {
+        return Some(creds);
+    }
+    let bak = session_backup_file();
+    if let Some(creds) = read_valid_creds_from(&bak) {
+        // 主文件损坏或丢失时从备份自动恢复并写回
+        let _ = save_creds_to_paths(&creds, &main, &bak, &session_temp_file());
+        return Some(creds);
+    }
+    None
+}
+
+fn save_creds(creds: &StoredCredentials) -> Result<(), String> {
+    save_creds_to_paths(creds, &session_file(), &session_backup_file(), &session_temp_file())
 }
 
 fn clear_creds() {
     let _ = std::fs::remove_file(session_file());
+    let _ = std::fs::remove_file(session_backup_file());
+    let _ = std::fs::remove_file(session_temp_file());
 }
 
 fn clean_text(raw: &str) -> String {
@@ -329,7 +387,7 @@ fn preserve_large_ids(raw: &str) -> String {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         regex::Regex::new(
-            r#"("(?:user_id|vid|video_id|item_id|series_id|book_id|folder_id|origin_folder_id)"\s*:\s*)(-?\d{16,})(\s*[,}\]])"#,
+            r#"("(?:user_id|vid|video_id|item_id|series_id|book_id|folder_id|origin_folder_id|comment_id|reply_id)"\s*:\s*)(-?\d{16,})(\s*[,}\]])"#,
         )
         .expect("valid account preserve_large_ids regex")
     });
@@ -1678,4 +1736,490 @@ pub async fn account_pull_history() -> Result<Vec<CloudHistoryItem>, String> {
     list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     list.truncate(80);
     Ok(list)
+}
+
+const WRITE_HOST: &str = "api5-normal-sinfonlineb.fqnovel.com";
+const MAX_DANMAKU_CHARS: usize = 100;
+const MAX_COMMENT_CHARS: usize = 1000;
+
+fn sanitize_danmaku_color(raw: Option<&str>) -> String {
+    let c = raw.unwrap_or("").trim();
+    if c.len() == 7
+        && c.starts_with('#')
+        && c.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+    {
+        c.to_ascii_uppercase()
+    } else {
+        "#FFFFFF".to_string()
+    }
+}
+
+fn extract_write_error(payload: &Value) -> Option<String> {
+    let code = payload.get("code").and_then(|v| v.as_i64()).unwrap_or(0);
+    let base_code = payload
+        .pointer("/BaseResp/StatusCode")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    if code == 0 && base_code == 0 {
+        return None;
+    }
+    let msg = [
+        payload.get("message").and_then(|v| v.as_str()),
+        payload.get("msg").and_then(|v| v.as_str()),
+        payload.pointer("/BaseResp/StatusMessage").and_then(|v| v.as_str()),
+        payload.pointer("/data/description").and_then(|v| v.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|s| !s.is_empty());
+    Some(match msg {
+        Some(m) => m.to_string(),
+        None => format!("红果接口拒绝请求（错误码 {}/{}）", code, base_code),
+    })
+}
+
+/// 认证写请求（单 Host 不重试，防止网络抖动导致重复发送弹幕/评论）。
+async fn account_write_json(
+    creds: &StoredCredentials,
+    api_path: &str,
+    payload_val: &Value,
+    extra_headers: &[(&str, &str)],
+) -> Result<Value, String> {
+    let identity = get_device_identity().await?;
+    let csrf = CookieJar::from_header(&creds.cookie)
+        .values
+        .get("passport_csrf_token")
+        .cloned()
+        .unwrap_or_default();
+    let raw_body = serde_json::to_vec(payload_val).map_err(|e| e.to_string())?;
+    let mut merged_headers: Vec<(&str, &str)> = vec![
+        ("x-ss-dp", "8662"),
+        ("lc", "101"),
+        ("x-tt-store-region", "cn"),
+        ("x-tt-store-region-src", "did"),
+    ];
+    merged_headers.extend_from_slice(extra_headers);
+
+    let signed = signed_account_request(
+        WRITE_HOST,
+        api_path,
+        &[],
+        &identity,
+        Some(&raw_body),
+        true,
+        &merged_headers,
+    )?;
+    let mut req = account_client().post(&signed.url);
+    for (k, v) in signed.headers {
+        req = req.header(k, v);
+    }
+    req = req.header("Cookie", &creds.cookie);
+    if !creds.token.is_empty() {
+        req = req.header("x-tt-token", &creds.token);
+    }
+    if !csrf.is_empty() {
+        req = req.header("x-tt-passport-csrf-token", &csrf);
+    }
+    if let Some(body) = signed.body {
+        req = req.body(body);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("网络请求失败，请稍后重试: {e}"))?;
+    let st = resp.status();
+    if !st.is_success() {
+        return Err(format!("红果接口返回 HTTP {st}"));
+    }
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if text.trim().is_empty() {
+        return Err("红果接口返回空响应，请稍后查看是否已发出".to_string());
+    }
+    let parsed: Value = serde_json::from_str(&preserve_large_ids(&text))
+        .map_err(|_| "红果接口返回格式异常".to_string())?;
+    if let Some(err_msg) = extract_write_error(&parsed) {
+        return Err(err_msg);
+    }
+    Ok(parsed)
+}
+
+fn pick_id_str(node: Option<&Value>, keys: &[&str]) -> String {
+    let Some(obj) = node else {
+        return String::new();
+    };
+    for k in keys {
+        if let Some(v) = obj.get(*k) {
+            let s = match v {
+                Value::String(s) => s.trim().to_string(),
+                Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            };
+            if !s.is_empty() && s != "0" {
+                return s;
+            }
+        }
+    }
+    String::new()
+}
+
+fn parse_written_danmaku(
+    obj: &Value,
+    offset_ms: u64,
+    text: &str,
+    color: &str,
+) -> Result<crate::community::DanmakuItem, String> {
+    if let Some(err_msg) = extract_write_error(obj) {
+        return Err(err_msg);
+    }
+    let data = obj.get("data");
+    let posted = data
+        .and_then(|d| d.get("comment_info"))
+        .or_else(|| data.and_then(|d| d.get("comment")))
+        .or(data);
+    let id = {
+        let a = pick_id_str(posted, &["comment_id"]);
+        if !a.is_empty() {
+            a
+        } else {
+            pick_id_str(data, &["comment_id"])
+        }
+    };
+    if !is_numeric_id(&id) {
+        return Err("红果没有确认这条弹幕，先别重发，稍后看看它有没有出现".to_string());
+    }
+    Ok(crate::community::DanmakuItem {
+        id,
+        text: text.to_string(),
+        time: (offset_ms as f64) / 1000.0,
+        color: color.to_string(),
+    })
+}
+
+fn parse_written_comment(
+    obj: &Value,
+    text: &str,
+    profile: Option<&AccountProfile>,
+) -> Result<crate::community::CommentItem, String> {
+    if let Some(err_msg) = extract_write_error(obj) {
+        return Err(err_msg);
+    }
+    let data = obj.get("data");
+    let mut id = String::new();
+    let mut final_text = text.to_string();
+    let mut author = profile
+        .map(|p| p.nickname.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "红果用户".to_string());
+    let mut avatar = profile
+        .map(|p| p.avatar_url.trim().to_string())
+        .unwrap_or_default();
+    let mut created_at = now_ms();
+
+    for node in [
+        data,
+        data.and_then(|d| d.get("comment")),
+        data.and_then(|d| d.get("comment_info")),
+        data.and_then(|d| d.get("reply")),
+    ] {
+        let cand_id = pick_id_str(node, &["comment_id", "reply_id"]);
+        if !cand_id.is_empty() {
+            id = cand_id;
+        }
+        let common = node
+            .and_then(|n| n.get("common").or_else(|| n.get("Common")));
+        if let Some(t) = common
+            .and_then(|c| c.pointer("/content/text"))
+            .and_then(|v| v.as_str())
+            .map(clean_text)
+            .filter(|s| !s.is_empty())
+        {
+            final_text = t;
+        }
+        if let Some(name) = common
+            .and_then(|c| c.pointer("/user_info/base_info/user_name"))
+            .and_then(|v| v.as_str())
+            .map(clean_text)
+            .filter(|s| !s.is_empty())
+        {
+            author = name;
+        }
+        if let Some(av) = common
+            .and_then(|c| {
+                c.pointer("/user_info/base_info/user_avatar")
+                    .or_else(|| c.pointer("/user_info/base_info/expand_user_avatar"))
+            })
+            .and_then(|v| v.as_str())
+            .map(clean_cover)
+            .filter(|s| !s.is_empty())
+        {
+            avatar = av;
+        }
+        if let Some(ts) = common
+            .and_then(|c| c.get("create_timestamp"))
+            .and_then(|v| v.as_u64())
+            .filter(|&n| n > 0)
+        {
+            created_at = normalize_ms(ts);
+        }
+    }
+    if id.is_empty() {
+        return Err("红果没有确认这条评论，先别重发，稍后看看它有没有出现".to_string());
+    }
+    Ok(crate::community::CommentItem {
+        id,
+        author,
+        avatar,
+        content: final_text,
+        likes: 0,
+        created_at,
+        time_sec: 0.0,
+    })
+}
+
+/// 发送本集弹幕（需登录红果账号）。
+pub async fn account_send_danmaku(
+    series_id: &str,
+    vid: &str,
+    offset_ms: u64,
+    text: &str,
+    color: Option<&str>,
+) -> Result<crate::community::DanmakuItem, String> {
+    let creds = load_creds().ok_or_else(|| "请先登录红果账号后再发送弹幕".to_string())?;
+    let sid = series_id.trim();
+    let eid = vid.trim();
+    if !is_numeric_id(sid) || !is_numeric_id(eid) {
+        return Err("剧集编号无效".to_string());
+    }
+    let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let char_count = cleaned.chars().count();
+    if char_count == 0 {
+        return Err("弹幕内容不能为空".to_string());
+    }
+    if char_count > MAX_DANMAKU_CHARS {
+        return Err(format!("弹幕最多 {MAX_DANMAKU_CHARS} 个字，当前 {char_count} 个"));
+    }
+    let final_color = sanitize_danmaku_color(color);
+    let payload = json!({
+        "aid": 8662,
+        "comment_source": 601,
+        "server_channel": 1000,
+        "comment_type": 20,
+        "commit_source": 1500,
+        "data_type": 20,
+        "group_type": 30,
+        "group_id": eid,
+        "text": cleaned,
+        "rich_text": [],
+        "business_param": {
+            "book_id": sid,
+            "offset_time": offset_ms,
+            "offset": offset_ms,
+            "color": final_color,
+            "danmaku_type": 1,
+            "ignore_urge_rule": false,
+            "shark_param": {
+                "enter_from": "MainFragmentActivity",
+                "previous_page": "",
+                "page_list": "MainFragmentActivity",
+                "type": "short_play",
+                "aid": "8662"
+            }
+        }
+    });
+    let resp = account_write_json(
+        &creds,
+        "/novel/commentapi/comment/add/v1/",
+        &payload,
+        &[
+            ("Comment-Source", "601"),
+            ("Server-Channel", "1000"),
+            ("Sdk-Version", "2"),
+        ],
+    )
+    .await?;
+    parse_written_danmaku(&resp, offset_ms, &cleaned, &final_color)
+}
+
+/// 发表本集评论或回复某条评论（需登录红果账号）。
+pub async fn account_post_comment(
+    series_id: &str,
+    vid: &str,
+    text: &str,
+    reply_to_comment_id: Option<&str>,
+    reply_to_reply_id: Option<&str>,
+) -> Result<crate::community::CommentItem, String> {
+    let creds = load_creds().ok_or_else(|| "请先登录红果账号后再发表评论".to_string())?;
+    let sid = series_id.trim();
+    let eid = vid.trim();
+    if !is_numeric_id(sid) || !is_numeric_id(eid) {
+        return Err("剧集编号无效".to_string());
+    }
+    let cleaned = text.trim();
+    let char_count = cleaned.chars().count();
+    if char_count == 0 {
+        return Err("评论内容不能为空".to_string());
+    }
+    if char_count > MAX_COMMENT_CHARS {
+        return Err(format!("评论最多 {MAX_COMMENT_CHARS} 个字，当前 {char_count} 个"));
+    }
+    let reply_root = reply_to_comment_id.unwrap_or("").trim();
+    let (api_path, payload) = if !reply_root.is_empty() {
+        if reply_root.len() > 120 {
+            return Err("评论回复参数无效".to_string());
+        }
+        let mut p = json!({
+            "aid": 8662,
+            "commit_source": 9,
+            "group_id": eid,
+            "group_type": 30,
+            "data_type": 4,
+            "text": cleaned,
+            "rich_text": [],
+            "reply_to_comment_id": reply_root,
+            "business_param": {
+                "book_id": sid
+            }
+        });
+        let r2 = reply_to_reply_id.unwrap_or("").trim();
+        if !r2.is_empty() && r2.len() <= 120 {
+            if let Some(obj) = p.as_object_mut() {
+                obj.insert("reply_to_replyid".to_string(), json!(r2));
+                obj.insert("parent_reply_id".to_string(), json!(r2));
+            }
+        }
+        ("/novel/commentapi/reply/add/v1/", p)
+    } else {
+        (
+            "/novel/commentapi/comment/add/v1/",
+            json!({
+                "aid": 8662,
+                "group_id": eid,
+                "group_type": 30,
+                "data_type": 4,
+                "comment_type": 0,
+                "commit_source": 3,
+                "text": cleaned,
+                "rich_text": [],
+                "business_param": {
+                    "book_id": sid
+                }
+            }),
+        )
+    };
+    let resp = account_write_json(
+        &creds,
+        api_path,
+        &payload,
+        &[
+            ("Comment-Source", "4"),
+            ("Server-Channel", "18"),
+            ("Sdk-Version", "2"),
+        ],
+    )
+    .await?;
+    parse_written_comment(&resp, cleaned, creds.profile.as_ref())
+}
+
+/// 点赞或取消点赞本集评论（需登录红果账号）。
+pub async fn account_like_comment(comment_id: &str, like: bool) -> Result<(), String> {
+    let creds = load_creds().ok_or_else(|| "请先登录红果账号后再点赞".to_string())?;
+    let cid = comment_id.trim();
+    if cid.is_empty() || cid.len() > 120 {
+        return Err("评论编号无效".to_string());
+    }
+    let payload = json!({
+        "action_type": if like { 8 } else { 9 },
+        "object_type": 2,
+        "object_id": cid,
+        "comment_id": cid,
+        "comment_type": 4
+    });
+    let _ = account_write_json(
+        &creds,
+        "/novel/commentapi/comment/do_action/v1/",
+        &payload,
+        &[
+            ("Comment-Source", "4"),
+            ("Server-Channel", "18"),
+            ("Sdk-Version", "2"),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_creds_atomic_save_and_backup_recovery() {
+        let dir = std::env::temp_dir().join(format!("hg_acct_test_{}", Uuid::new_v4()));
+        let main = dir.join("account-session.json");
+        let bak = dir.join("account-session.json.bak");
+        let tmp = dir.join("account-session.json.tmp");
+        let creds = StoredCredentials {
+            cookie: "sessionid=abc123".to_string(),
+            token: "tok".to_string(),
+            auth_source: "web_qr".to_string(),
+            profile: Some(AccountProfile {
+                id: "12345678".to_string(),
+                nickname: "测试用户".to_string(),
+                avatar_url: String::new(),
+            }),
+        };
+        save_creds_to_paths(&creds, &main, &bak, &tmp).expect("save creds");
+        assert!(main.exists());
+        assert!(bak.exists());
+        assert!(!tmp.exists());
+
+        // 模拟主文件损坏（断电/截断），备份文件必须能完整恢复
+        std::fs::write(&main, "{corrupted").unwrap();
+        assert!(read_valid_creds_from(&main).is_none());
+        let recovered = read_valid_creds_from(&bak).expect("recover from bak");
+        assert_eq!(recovered.cookie, "sessionid=abc123");
+        assert_eq!(recovered.profile.unwrap().nickname, "测试用户");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_parse_written_danmaku_and_comment() {
+        let dm_ok = json!({
+            "code": 0,
+            "BaseResp": { "StatusCode": 0 },
+            "data": { "comment_info": { "comment_id": "7712345678901234567" } }
+        });
+        let dm = parse_written_danmaku(&dm_ok, 12500, "前方高能", "#FDE047").expect("danmaku ok");
+        assert_eq!(dm.id, "7712345678901234567");
+        assert_eq!(dm.time, 12.5);
+        assert_eq!(dm.color, "#FDE047");
+
+        let dm_err = json!({ "code": 0, "data": {} });
+        assert!(parse_written_danmaku(&dm_err, 0, "x", "#FFFFFF").is_err());
+
+        let profile = AccountProfile {
+            id: "123456".to_string(),
+            nickname: "我".to_string(),
+            avatar_url: String::new(),
+        };
+        let cm_ok = json!({
+            "code": 0,
+            "BaseResp": { "StatusCode": 0 },
+            "data": {
+                "reply": {
+                    "reply_id": "7799999999999999999",
+                    "Common": {
+                        "content": { "text": "回复内容" },
+                        "create_timestamp": 1798684000
+                    }
+                }
+            }
+        });
+        let cm = parse_written_comment(&cm_ok, "回复内容", Some(&profile)).expect("comment ok");
+        assert_eq!(cm.id, "7799999999999999999");
+        assert_eq!(cm.author, "我");
+        assert_eq!(cm.content, "回复内容");
+    }
 }

@@ -324,7 +324,8 @@ export async function searchAppDev({ keyword = '', page = 1, search_id = '', pas
       'passport-sdk-version': '50561', 'x-xs-from-web': '0', 'x-khronos': String(khronos),
       'x-ladon': be32(khronos).toString('base64'), 'x-argus': le32(khronos).toString('base64'),
       'x-gorgon': xGorgon(query, khronos, Math.floor(Math.random() * 65536)),
-      'x-helios': helios(khronos), 'x-medusa': buildMedusa(query, khronos, identity.device_id), 'x-tt-dt': '',
+      'x-helios': helios(khronos), 'x-medusa': buildMedusa(query, khronos, identity.device_id),
+      'x-tt-store-region': 'cn', 'x-tt-store-region-src': 'did', 'x-tt-dt': '',
     },
   });
   const payload = await r.json();
@@ -333,25 +334,29 @@ export async function searchAppDev({ keyword = '', page = 1, search_id = '', pas
   const tab = tabs.find((t) => Number(t?.tab_type) === 11);
   if (!tab) return { success: true, keyword: kw, results: [], page: pg, has_more: false, cursor: null };
   const seen = new Set(), results = [];
+  const isBareSeasonLabel = (s) => /^(?:第\s*)?[一二三四五六七八九十百零两\d]+\s*[季部期篇]$/.test(String(s || '').trim());
   const pushVideo = (video, highlightTitle = '', cellNameFallback = '') => {
     if (!video || typeof video !== 'object') return;
     const ct = Number(video.content_type ?? 1004);
     const album = ct === 1003 ? video.album_info || {} : {};
-    if (ct === 1003 ? !(Number(album.episode_cnt) > 0) : !(ct === 1004 && video.series_id)) {
+    const detail = video.video_detail && typeof video.video_detail === 'object' ? video.video_detail : {};
+    if (ct === 1003 ? !(Number(album.episode_cnt) > 0) : !((ct === 1004 || ct === 1007) && (video.series_id || detail.series_id))) {
       return;
     }
-    const sid = String(ct === 1003 ? album.album_id_str || album.album_id || video.series_id : video.series_id);
-    const title = cleanTitle(highlightTitle || album.title || video.title || cellNameFallback || '');
-    if (!sid || !title || seen.has(sid)) return;
+    const sid = String(ct === 1003 ? album.album_id_str || album.album_id || video.series_id : video.series_id_str || video.series_id || detail.series_id);
+    const fullTitle = cleanTitle(album.title || video.title || detail.series_title || '');
+    const hlTitle = cleanTitle(highlightTitle || '');
+    const title = (hlTitle && !(isBareSeasonLabel(hlTitle) && fullTitle) ? hlTitle : '') || fullTitle || cleanTitle(cellNameFallback || '');
+    if (!sid || sid === '0' || !title || seen.has(sid)) return;
     seen.add(sid);
-    const epCount = Number(album.episode_cnt ?? video.episode_cnt ?? video.episode_count ?? 0) || 0;
+    const epCount = Number(album.episode_cnt ?? video.episode_cnt ?? video.episode_count ?? detail.episode_cnt ?? 0) || 0;
     results.push({
       series_id: sid,
       series_title: title,
-      cover: normalizeCover(album.cover || video.cover || ''),
+      cover: normalizeCover(album.cover || video.cover || detail.series_cover || ''),
       episode_count: epCount,
       tags: [],
-      episode_label: epCount > 0 ? `全${epCount}集` : '',
+      episode_label: epCount > 0 ? `全${epCount}集` : (ct === 1007 ? '即将上线' : ''),
       rank: null,
       heat: String(album.heat_text || video.heat_text || ''),
       url: `https://hongguoduanju.com/detail?series_id=${sid}`,
@@ -360,7 +365,7 @@ export async function searchAppDev({ keyword = '', page = 1, search_id = '', pas
   for (const cell of tab.data || []) {
     const video = (cell?.video_data || []).find((v) => {
       const ct = Number(v?.content_type ?? 1004);
-      return ct === 1003 ? Number(v?.album_info?.episode_cnt) > 0 : ct === 1004 && v?.series_id;
+      return ct === 1003 ? Number(v?.album_info?.episode_cnt) > 0 : (ct === 1004 || ct === 1007) && (v?.series_id || v?.video_detail?.series_id);
     });
     if (video) {
       pushVideo(video, cell?.search_high_light?.title?.text || '', cell?.cell_name || '');

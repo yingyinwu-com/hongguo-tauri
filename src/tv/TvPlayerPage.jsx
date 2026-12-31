@@ -13,6 +13,7 @@ import {
   Sparkles,
   Maximize2,
   Minimize2,
+  Bell,
 } from 'lucide-react';
 import {
   browseCatalog,
@@ -23,11 +24,13 @@ import {
 } from '../lib/api';
 import {
   getPrefs,
+  getReservations,
   getSeriesFitMode,
   getWatchHistory,
   savePrefs,
   saveSeriesFitMode,
   saveWatchProgress,
+  toggleReservation,
 } from '../lib/storage';
 import {
   isAndroidTvNative,
@@ -55,6 +58,7 @@ function formatClock(sec) {
 
 export default function TvPlayerPage({
   drama,
+  largeScale = false,
   isFavorited,
   onToggleFavorite,
   onSwitchDrama,
@@ -74,6 +78,7 @@ export default function TvPlayerPage({
   const [toast, setToast] = useState('');
 
   const [seasons, setSeasons] = useState([]);
+  const [reservedIds, setReservedIds] = useState(() => new Set(getReservations().map((r) => r.series_id)));
   const [related, setRelated] = useState(null);
 
   const [quality, setQuality] = useState(() => getPrefs().videoQuality || 'auto');
@@ -514,6 +519,20 @@ export default function TvPlayerPage({
     loadEpisode(detail, detail.episodes[currentEpIndex - 1], 0, { launchNative: nativeMode });
   };
 
+  const handleToggleReserveSeason = useCallback((s) => {
+    const { list, reserved } = toggleReservation({
+      series_id: s.series_id,
+      series_title: s.series_title,
+      cover: s.cover || detail?.cover || drama.cover || '',
+      episode_count: s.episode_count || 0,
+      expected_text: s.upcoming ? '新季待上线' : '已上线',
+      online: !s.upcoming,
+      source: drama.source || 'hongguo',
+    });
+    setReservedIds(new Set(list.map((r) => r.series_id)));
+    showToast(reserved ? `已预约《${s.label || s.series_title}》，上线后提醒` : '已取消预约');
+  }, [detail?.cover, drama.cover, drama.source, showToast]);
+
   const handleNextEp = () => {
     if (!detail?.episodes || !hasNextEp) return;
     loadEpisode(detail, detail.episodes[currentEpIndex + 1], 0, { launchNative: nativeMode });
@@ -802,11 +821,50 @@ export default function TvPlayerPage({
 
       {/* 右侧：大号选集网格 */}
       <aside className="flex w-full flex-col gap-4 rounded-3xl border border-white/10 bg-zinc-900/75 p-5 lg:w-[390px] lg:shrink-0">
+        {seasons.length > 1 && (
+          <div className="flex flex-col gap-2 border-b border-white/10 pb-3">
+            <span className={`font-semibold text-zinc-300 ${largeScale ? 'text-base' : 'text-xs'}`}>
+              多季切换 / 预约
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {seasons.map((s) => {
+                const isCurrent = s.series_id === detail?.series_id;
+                const reserved = reservedIds.has(s.series_id);
+                return (
+                  <button
+                    key={s.series_id}
+                    type="button"
+                    data-tv-focusable="true"
+                    onClick={() => {
+                      if (s.upcoming) handleToggleReserveSeason(s);
+                      else onSwitchDrama?.({ ...s, source: drama.source || 'hongguo', episode_index: 1 });
+                    }}
+                    className={`tv-focusable inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 font-semibold ${
+                      largeScale ? 'text-[15px]' : 'text-xs'
+                    } ${
+                      isCurrent
+                        ? 'bg-primary text-white shadow-md shadow-primary/30'
+                        : s.upcoming
+                        ? reserved
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'border border-dashed border-white/25 bg-zinc-800/80 text-zinc-200'
+                        : 'border border-white/10 bg-zinc-800/90 text-zinc-100'
+                    }`}
+                  >
+                    {s.upcoming && <Bell className="h-3.5 w-3.5" />}
+                    <span>{s.label || s.series_title}</span>
+                    {s.upcoming && <span className="opacity-80">{reserved ? '已约' : '待上线'}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold text-white">
+          <h2 className={`font-bold text-white ${largeScale ? 'text-xl' : 'text-lg'}`}>
             选集（{detail?.episodes?.length || 0}）
           </h2>
-          <span className="text-xs text-zinc-400">按确定立即播放</span>
+          <span className={`text-zinc-400 ${largeScale ? 'text-sm' : 'text-xs'}`}>按确定立即播放</span>
         </div>
 
         {loadingDetail ? (
@@ -815,7 +873,7 @@ export default function TvPlayerPage({
             加载中...
           </div>
         ) : (
-          <div className="grid max-h-[62vh] grid-cols-5 gap-3 overflow-y-auto pr-1">
+          <div className={`grid max-h-[62vh] gap-3 overflow-y-auto pr-1 ${largeScale ? 'grid-cols-4' : 'grid-cols-5'}`}>
             {(detail?.episodes || []).map((ep) => {
               const active = currentEp?.vid === ep.vid;
               return (
@@ -828,7 +886,9 @@ export default function TvPlayerPage({
                   type="button"
                   data-tv-focusable="true"
                   onClick={() => loadEpisode(detail, ep, 0, { launchNative: nativeMode })}
-                  className={`tv-focusable flex h-12 items-center justify-center rounded-xl text-base font-semibold tabular-nums ${
+                  className={`tv-focusable flex items-center justify-center rounded-xl font-semibold tabular-nums ${
+                    largeScale ? 'h-14 text-lg' : 'h-12 text-base'
+                  } ${
                     active
                       ? 'bg-primary text-white shadow-lg shadow-primary/35'
                       : 'border border-white/10 bg-zinc-800/90 text-zinc-100 hover:bg-zinc-700'

@@ -78,6 +78,21 @@ pub struct SearchResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchSuggestItem {
+    pub text: String,
+    pub series_id: String,
+    pub cover: String,
+    pub subtitle: String,
+    pub kind: String, // "series" | "keyword"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchSuggestResponse {
+    pub success: bool,
+    pub items: Vec<SearchSuggestItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpisodeItem {
     pub index: u32,
     pub vid: String,

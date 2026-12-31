@@ -1,13 +1,13 @@
 {
-  "version": "1.0.9",
-  "published_at": "2026-12-25T15:55:00+08:00",
-  "notes": "1. 修复 1080P 获取与画质切换无效：重写清晰度选流与 fallback_api 升级逻辑，真网实测 1080P / 720P / 540P / 360P 全部精确命中；解密缓存按画质与编码独立分桶。\n2. 修复播放页多季全都显示「第 1 季」：增强季号解析（支持末尾数字、第X部/期/篇、之X、罗马数字等），过滤同季号翻拍剧并区分重复标签。\n3. 优化 Android TV 模式与控制条体验：原生 ExoPlayer 控制条默认隐藏、连播不重复弹出、操作后 3 秒强制自动收起；手机/平板手动体验 TV 模式默认直接页内播放，解码报错自动切换硬解。\n4. 全平台图标统一为应用内 Logo：重绘并同步 Windows / macOS / Linux / Android（含自适应图标与 TV Banner）/ iOS / 网页 Favicon。\n5. CI 优化：解耦 build-ios 对 build-tauri 的依赖，避免重跑桌面端时连带触发 iOS 构建。",
-  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v1.0.9",
-  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.9/hongguo_1.0.9_win-x64.exe",
+  "version": "1.2.0",
+  "published_at": "2027-01-01T05:32:00+08:00",
+  "notes": "1. 弹幕全面修复与发布：修复弹幕签名 1 字节差异与沉浸页暂停状态引用异常，改用 Web Animations API 驱动恒定像素速度防重叠滚动，支持弹幕并发加载与手动刷新；接入官方弹幕发布（5 色选择、桌面底栏快捷输入条）及评论发布/回复/点赞。\n2. 音量全端升级与 PC 快捷键指南：全端统一为点击音量图标弹出竖向滑块面板（移除冗余常驻横条），支持鼠标滚轮 ±5% 调节音量与持久化记忆；PC 端播放器底栏新增 `i` 快捷键指南浮层（支持 `?` 键切换）。\n3. 手机端三向触摸手势：影院播放器与 Android 原生硬解页支持左侧上下滑改亮度（Android 窗口硬件级调节，退出自动恢复）、右侧上下滑改音量、左右滑改进度（带居中 HUD）；沉浸刷剧页新增水平左右滑调进度。\n4. 搜索与日历升级：升级 V5 74532 搜索与多季 plan/，新增实时联想浮层（修复实色背景与紧凑图标）及官方 15 天上新日历；支持按季批量下载、进度条 Pointer 平滑拖拽防无声、账号原子落盘与 .bak 自动恢复。\n5. Windows 便携版极致瘦身：切换系统原生 Schannel TLS 并启用 LTO + opt-level=\"z\" + strip，便携版体积由约 18.1 MB 缩减至 5.25 MB（-70.9%）。",
+  "release_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/tag/v1.2.0",
+  "windows_url": "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.2.0/hongguo_1.2.0_win-x64.exe",
   "windows_mirrors": [
-    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.9/hongguo_1.0.9_win-x64.exe",
-    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.9/hongguo_1.0.9_win-x64.exe",
-    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.0.9/hongguo_1.0.9_win-x64.exe"
+    "https://gh-proxy.com/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.2.0/hongguo_1.2.0_win-x64.exe",
+    "https://ghfast.top/https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.2.0/hongguo_1.2.0_win-x64.exe",
+    "https://github.com/yingyinwu-com/hongguo-tauri/releases/download/v1.2.0/hongguo_1.2.0_win-x64.exe"
   ],
   "windows_sha256": ""
 }

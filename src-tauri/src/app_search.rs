@@ -1535,6 +1535,25 @@ fn normalize_cover(raw: &str) -> String {
     crate::account::clean_cover(raw)
 }
 
+fn is_bare_season_label(title: &str) -> bool {
+    static BARE_SEASON_RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = BARE_SEASON_RE.get_or_init(|| {
+        regex::Regex::new(r"^(?:第\s*)?[一二三四五六七八九十百零两\d]+\s*[季部期篇]$").unwrap()
+    });
+    re.is_match(title.trim())
+}
+
+fn preserve_search_large_ids(raw: &str) -> String {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r#"("(?:series_id|series_id_str|book_id|book_id_str|item_id|item_id_str|album_id|album_id_str|keyword|vid)"\s*:\s*)(-?\d{16,})(\s*[,}\]])"#,
+        )
+        .expect("valid search preserve_large_ids regex")
+    });
+    re.replace_all(raw, r#"$1"$2"$3"#).into_owned()
+}
+
 fn extract_drama_item_from_video(
     video: &Value,
     highlight_title: Option<&str>,
@@ -1543,6 +1562,7 @@ fn extract_drama_item_from_video(
 ) -> Option<super::hongguo::DramaItem> {
     let ct = video.get("content_type").and_then(|v| v.as_i64()).unwrap_or(1004);
     let album = if ct == 1003 { video.get("album_info") } else { None };
+    let detail = video.get("video_detail");
     if ct == 1003 {
         let ep = album
             .and_then(|a| a.get("episode_cnt"))
@@ -1551,7 +1571,10 @@ fn extract_drama_item_from_video(
         if ep == 0 {
             return None;
         }
-    } else if !(ct == 1004 && video.get("series_id").is_some()) {
+    } else if !((ct == 1004 || ct == 1007)
+        && (video.get("series_id").is_some()
+            || detail.and_then(|d| d.get("series_id")).is_some()))
+    {
         return None;
     }
 
@@ -1560,35 +1583,52 @@ fn extract_drama_item_from_video(
             .and_then(|a| a.get("album_id_str").or_else(|| a.get("album_id")))
             .or_else(|| video.get("series_id"))
     } else {
-        video.get("series_id")
+        video
+            .get("series_id_str")
+            .or_else(|| video.get("series_id"))
+            .or_else(|| detail.and_then(|d| d.get("series_id")))
     };
     let sid = match sid_val {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Number(n)) => n.to_string(),
         _ => return None,
     };
-    if sid.is_empty() || !seen.insert(sid.clone()) {
+    if sid.is_empty() || sid == "0" || !seen.insert(sid.clone()) {
         return None;
     }
-    let title_raw = highlight_title
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| album.and_then(|a| a.get("title")).and_then(|v| v.as_str()))
-        .or_else(|| video.get("title").and_then(|v| v.as_str()))
-        .or_else(|| cell_name_fallback.filter(|s| !s.trim().is_empty()))
-        .unwrap_or("");
-    let title = clean_title(title_raw);
+    let full_video_title = album
+        .and_then(|a| a.get("title"))
+        .or_else(|| video.get("title"))
+        .or_else(|| detail.and_then(|d| d.get("series_title")))
+        .and_then(|v| v.as_str())
+        .map(clean_title)
+        .unwrap_or_default();
+    let cleaned_highlight = highlight_title.map(clean_title).unwrap_or_default();
+    // 系列剧横滑卡（show_type=659 等）的 search_high_light.title.text 仅是「第1季」这类短角标，
+    // 而 video.title / video_detail.series_title 才是完整剧名，避免短季标覆盖完整剧名。
+    let title = if !cleaned_highlight.is_empty()
+        && !(is_bare_season_label(&cleaned_highlight) && !full_video_title.is_empty())
+    {
+        cleaned_highlight
+    } else if !full_video_title.is_empty() {
+        full_video_title
+    } else {
+        cell_name_fallback.map(clean_title).unwrap_or_default()
+    };
     if title.is_empty() {
         return None;
     }
     let cover_raw = album
         .and_then(|a| a.get("cover"))
         .or_else(|| video.get("cover"))
+        .or_else(|| detail.and_then(|d| d.get("series_cover")))
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let episode_count = album
         .and_then(|a| a.get("episode_cnt"))
         .or_else(|| video.get("episode_cnt"))
         .or_else(|| video.get("episode_count"))
+        .or_else(|| detail.and_then(|d| d.get("episode_cnt")))
         .and_then(|v| v.as_u64())
         .unwrap_or(0) as u32;
     let heat = album
@@ -1604,7 +1644,13 @@ fn extract_drama_item_from_video(
         cover: normalize_cover(cover_raw),
         episode_count,
         tags: Vec::new(),
-        episode_label: if episode_count > 0 { format!("全{episode_count}集") } else { String::new() },
+        episode_label: if episode_count > 0 {
+            format!("全{episode_count}集")
+        } else if ct == 1007 {
+            "即将上线".to_string()
+        } else {
+            String::new()
+        },
         rank: None,
         heat,
         url: format!("https://hongguoduanju.com/detail?series_id={sid}"),
@@ -1626,7 +1672,9 @@ fn extract_search_results_from_cells(cells: &[Value]) -> Vec<super::hongguo::Dra
                         .unwrap_or(0);
                     ep > 0
                 } else {
-                    ct == 1004 && item.get("series_id").is_some()
+                    (ct == 1004 || ct == 1007)
+                        && (item.get("series_id").is_some()
+                            || item.pointer("/video_detail/series_id").is_some())
                 }
             });
             if let Some(v) = video {
@@ -1673,6 +1721,93 @@ fn extract_search_results_from_cells(cells: &[Value]) -> Vec<super::hongguo::Dra
     results
 }
 
+/// 使用 V5 74532 协议签名读取请求（附带国内区海外直连请求头 `x-tt-store-region: cn` / `did`）。
+pub(crate) fn signed_v5_read_request(
+    host: &str,
+    api_path: &str,
+    extra_params: &[(&str, String)],
+    identity: &DeviceIdentity,
+) -> Result<SignedRequest, String> {
+    let profile = identity.profile;
+    let mut pairs: Vec<(&str, String)> = extra_params.to_vec();
+    pairs.extend([
+        ("ac", "wifi".into()),
+        ("channel", "update_64".into()),
+        ("aid", "8662".into()),
+        ("app_name", "novelread".into()),
+        ("version_code", "74532".into()),
+        ("version_name", "7.4.5.32".into()),
+        ("device_platform", "android".into()),
+        ("os", "android".into()),
+        ("ssmix", "a".into()),
+        ("device_type", profile.device_model.into()),
+        ("device_brand", profile.device_brand.into()),
+        ("language", "zh".into()),
+        ("os_api", profile.os_api.to_string()),
+        ("os_version", profile.os_version.into()),
+        ("manifest_version_code", "74532".into()),
+        ("resolution", profile.resolution_star.into()),
+        ("dpi", profile.density_dpi.to_string()),
+        ("update_version_code", "74532".into()),
+        ("host_abi", "arm64-v8a".into()),
+        ("dragon_device_type", "phone".into()),
+        ("pv_player", "74532".into()),
+        ("compliance_status", "0".into()),
+        ("need_personal_recommend", "1".into()),
+        ("player_so_load", "1".into()),
+        ("is_android_pad_screen", "0".into()),
+        ("iid", identity.iid.clone()),
+        ("device_id", identity.device_id.clone()),
+        ("cdid", identity.cdid.clone()),
+        ("ts", (now_ms() / 1000).to_string()),
+    ]);
+    let base_url = format!("https://{host}{api_path}");
+    let signed = crate::playback_v5::sign_playback_v5(
+        &base_url,
+        &pairs,
+        None,
+        &profile,
+        crate::playback_v5::DEFAULT_FIELD21,
+    )?;
+    let headers = vec![
+        ("User-Agent".into(), build_app_ua(&profile, "74532", false)),
+        (
+            "Accept".into(),
+            "application/json; charset=utf-8,application/x-protobuf".into(),
+        ),
+        ("x-xs-from-web".into(), "0".into()),
+        ("sdk-version".into(), "2".into()),
+        ("passport-sdk-version".into(), "6031190".into()),
+        ("x-ss-dp".into(), "8662".into()),
+        ("x-khronos".into(), signed.khronos),
+        ("x-helios".into(), signed.helios),
+        ("x-medusa".into(), signed.medusa),
+        ("x-tt-store-region".into(), "cn".into()),
+        ("x-tt-store-region-src".into(), "did".into()),
+    ];
+    Ok(SignedRequest {
+        url: signed.url,
+        headers,
+        body: None,
+    })
+}
+
+async fn send_signed_get_json(signed: &SignedRequest) -> Result<Value, String> {
+    let mut req = app_http_client().get(&signed.url);
+    for (k, v) in &signed.headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    let text = req
+        .send()
+        .await
+        .map_err(|e| format!("App 请求失败: {e}"))?
+        .text()
+        .await
+        .map_err(|e| format!("读取 App 响应失败: {e}"))?;
+    serde_json::from_str::<Value>(&preserve_search_large_ids(&text))
+        .map_err(|e| format!("解析 App JSON 失败: {e}"))
+}
+
 pub async fn search_app(
     keyword: &str,
     page: u32,
@@ -1685,43 +1820,12 @@ pub async fn search_app(
     let pg = page.clamp(1, 50);
     let identity = get_device_identity().await?;
     let profile = identity.profile;
-    let search_ua = build_app_ua(&profile, "72232", false);
-    let now_ticket = now_ms();
-    let khronos = (now_ticket / 1000) as u32;
     let offset = cursor
         .as_ref()
         .and_then(|c| c.next_offset)
         .unwrap_or((pg - 1) * 20);
 
-    let mut base_pairs: Vec<(&str, String)> = vec![
-        ("ac", "wifi".into()),
-        ("channel", "update_64".into()),
-        ("aid", "8662".into()),
-        ("app_name", "novelread".into()),
-        ("version_code", "72232".into()),
-        ("version_name", "7.2.2.32".into()),
-        ("device_platform", "android".into()),
-        ("os", "android".into()),
-        ("ssmix", "a".into()),
-        ("device_type", profile.device_model.into()),
-        ("device_brand", profile.device_brand.into()),
-        ("language", "zh".into()),
-        ("os_api", profile.os_api.to_string()),
-        ("os_version", profile.os_version.into()),
-        ("manifest_version_code", "72232".into()),
-        ("resolution", profile.resolution_star.into()),
-        ("dpi", profile.density_dpi.to_string()),
-        ("update_version_code", "72232".into()),
-        ("host_abi", "arm64-v8a".into()),
-        ("dragon_device_type", "phone".into()),
-        ("pv_player", "72232".into()),
-        ("compliance_status", "0".into()),
-        ("need_personal_recommend", "1".into()),
-        ("player_so_load", "1".into()),
-        ("is_android_pad_screen", "0".into()),
-        ("iid", identity.iid.clone()),
-        ("device_id", identity.device_id.clone()),
-        ("cdid", identity.cdid.clone()),
+    let mut search_params: Vec<(&str, String)> = vec![
         ("query", kw.chars().take(80).collect()),
         ("count", "20".into()),
         ("tab_type", "11".into()),
@@ -1731,59 +1835,124 @@ pub async fn search_app(
     ];
     if let Some(c) = &cursor {
         if !c.search_id.is_empty() {
-            base_pairs.push(("search_id", c.search_id.clone()));
+            search_params.push(("search_id", c.search_id.clone()));
         }
         if !c.passback.is_empty() {
-            base_pairs.push(("passback", c.passback.clone()));
+            search_params.push(("passback", c.passback.clone()));
         }
     }
-    base_pairs.push(("offset", offset.to_string()));
+    search_params.push(("offset", offset.to_string()));
 
-    let mut request_ticket = now_ticket;
-    let mut query = String::new();
-    let mut found = false;
-    for n in 0..128u64 {
-        request_ticket = now_ticket + n;
-        let mut pairs = base_pairs.clone();
-        pairs.push(("ts", khronos.to_string()));
-        pairs.push(("_rticket", request_ticket.to_string()));
-        query = python_url_encode(&pairs);
-        if branch_of(&query, khronos) == 0 {
-            found = true;
-            break;
+    // 1. 优先单次 V5 74532 主搜直连（附带国内区海外直连请求头），提速并提升预告季与多季召回率
+    let mut payload_opt: Option<Value> = None;
+    if let Ok(signed_v5) = signed_v5_read_request(
+        "api5-normal-lq.fqnovel.com",
+        "/reading/bookapi/search/tab/v",
+        &search_params,
+        &identity,
+    ) {
+        if let Ok(v5_payload) = send_signed_get_json(&signed_v5).await {
+            let code_ok = v5_payload.get("code").and_then(|v| v.as_i64()).unwrap_or(0) == 0;
+            let has_tabs = v5_payload
+                .get("search_tabs")
+                .or_else(|| v5_payload.pointer("/data/search_tabs"))
+                .and_then(|v| v.as_array())
+                .is_some();
+            if code_ok && has_tabs {
+                payload_opt = Some(v5_payload);
+            }
         }
     }
-    if !found {
-        return Err("无法生成 App 搜索签名".to_string());
-    }
 
-    let url = format!("{SEARCH_API}?{query}");
-    let random16 = (rand::thread_rng().next_u32() & 0xffff) as u16;
-    let payload: Value = app_http_client()
-        .get(&url)
-        .header("User-Agent", search_ua)
-        .header("Accept", "application/json; charset=utf-8,application/x-protobuf")
-        .header("x-ss-req-ticket", request_ticket.to_string())
-        .header("x-tt-request-tag", "t=0;n=0")
-        .header("sdk-version", "2")
-        .header("passport-sdk-version", "50561")
-        .header("x-xs-from-web", "0")
-        .header("x-khronos", khronos.to_string())
-        .header("x-ladon", BASE64.encode(khronos.to_be_bytes()))
-        .header("x-argus", BASE64.encode(khronos.to_le_bytes()))
-        .header("x-gorgon", x_gorgon(&query, khronos, random16))
-        .header("x-helios", helios(khronos))
-        .header(
-            "x-medusa",
-            build_medusa_with_body(&query, None, khronos, &identity.device_id, "7.2.2.32", &profile),
-        )
-        .header("x-tt-dt", "")
-        .send()
-        .await
-        .map_err(|e| format!("App 搜索请求失败: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("解析 App 搜索响应失败: {e}"))?;
+    // 2. V5 不可用时平滑回退旧版 72232 签名链路
+    let payload: Value = if let Some(p) = payload_opt {
+        p
+    } else {
+        let search_ua = build_app_ua(&profile, "72232", false);
+        let now_ticket = now_ms();
+        let khronos = (now_ticket / 1000) as u32;
+        let mut base_pairs: Vec<(&str, String)> = vec![
+            ("ac", "wifi".into()),
+            ("channel", "update_64".into()),
+            ("aid", "8662".into()),
+            ("app_name", "novelread".into()),
+            ("version_code", "72232".into()),
+            ("version_name", "7.2.2.32".into()),
+            ("device_platform", "android".into()),
+            ("os", "android".into()),
+            ("ssmix", "a".into()),
+            ("device_type", profile.device_model.into()),
+            ("device_brand", profile.device_brand.into()),
+            ("language", "zh".into()),
+            ("os_api", profile.os_api.to_string()),
+            ("os_version", profile.os_version.into()),
+            ("manifest_version_code", "72232".into()),
+            ("resolution", profile.resolution_star.into()),
+            ("dpi", profile.density_dpi.to_string()),
+            ("update_version_code", "72232".into()),
+            ("host_abi", "arm64-v8a".into()),
+            ("dragon_device_type", "phone".into()),
+            ("pv_player", "72232".into()),
+            ("compliance_status", "0".into()),
+            ("need_personal_recommend", "1".into()),
+            ("player_so_load", "1".into()),
+            ("is_android_pad_screen", "0".into()),
+            ("iid", identity.iid.clone()),
+            ("device_id", identity.device_id.clone()),
+            ("cdid", identity.cdid.clone()),
+        ];
+        base_pairs.extend(search_params);
+
+        let mut request_ticket = now_ticket;
+        let mut query = String::new();
+        let mut found = false;
+        for n in 0..128u64 {
+            request_ticket = now_ticket + n;
+            let mut pairs = base_pairs.clone();
+            pairs.push(("ts", khronos.to_string()));
+            pairs.push(("_rticket", request_ticket.to_string()));
+            query = python_url_encode(&pairs);
+            if branch_of(&query, khronos) == 0 {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err("无法生成 App 搜索签名".to_string());
+        }
+
+        let url = format!("{SEARCH_API}?{query}");
+        let random16 = (rand::thread_rng().next_u32() & 0xffff) as u16;
+        let raw_text = app_http_client()
+            .get(&url)
+            .header("User-Agent", search_ua)
+            .header("Accept", "application/json; charset=utf-8,application/x-protobuf")
+            .header("x-ss-req-ticket", request_ticket.to_string())
+            .header("x-tt-request-tag", "t=0;n=0")
+            .header("sdk-version", "2")
+            .header("passport-sdk-version", "50561")
+            .header("x-xs-from-web", "0")
+            .header("x-khronos", khronos.to_string())
+            .header("x-ladon", BASE64.encode(khronos.to_be_bytes()))
+            .header("x-argus", BASE64.encode(khronos.to_le_bytes()))
+            .header("x-gorgon", x_gorgon(&query, khronos, random16))
+            .header("x-helios", helios(khronos))
+            .header(
+                "x-medusa",
+                build_medusa_with_body(&query, None, khronos, &identity.device_id, "7.2.2.32", &profile),
+            )
+            .header("x-tt-store-region", "cn")
+            .header("x-tt-store-region-src", "did")
+            .header("x-tt-dt", "")
+            .send()
+            .await
+            .map_err(|e| format!("App 搜索请求失败: {e}"))?
+            .text()
+            .await
+            .map_err(|e| format!("读取 App 搜索响应失败: {e}"))?;
+        serde_json::from_str::<Value>(&preserve_search_large_ids(&raw_text))
+            .map_err(|e| format!("解析 App 搜索响应失败: {e}"))?
+    };
 
     if payload.get("code").and_then(|v| v.as_i64()).unwrap_or(0) != 0 {
         return Err("App 搜索返回业务错误".to_string());
@@ -1819,6 +1988,181 @@ pub async fn search_app(
         page: pg,
         has_more,
         cursor: Some(next_cursor),
+    })
+}
+
+fn parse_search_suggestions(payload: &Value) -> Vec<super::hongguo::SearchSuggestItem> {
+    let data = payload
+        .get("data")
+        .filter(|v| v.is_object())
+        .unwrap_or(payload);
+    let rows = data
+        .get("query_result_v2")
+        .and_then(|v| v.as_array())
+        .filter(|a| !a.is_empty())
+        .or_else(|| data.get("sug_list").and_then(|v| v.as_array()))
+        .or_else(|| data.get("suggest_list").and_then(|v| v.as_array()))
+        .or_else(|| data.get("data_list").and_then(|v| v.as_array()))
+        .or_else(|| data.get("items").and_then(|v| v.as_array()));
+
+    let mut seen = HashSet::new();
+    let mut items = Vec::new();
+    if let Some(arr) = rows {
+        for row in arr {
+            if !row.is_object() {
+                continue;
+            }
+            let book = row
+                .get("book_info")
+                .or_else(|| row.get("video_detail"))
+                .or_else(|| row.get("series_info"))
+                .unwrap_or(row);
+            let sid_raw = book
+                .get("series_id_str")
+                .or_else(|| book.get("series_id"))
+                .or_else(|| book.get("book_id_str"))
+                .or_else(|| book.get("book_id"))
+                .or_else(|| row.get("series_id"))
+                .or_else(|| row.get("book_id"))
+                .or_else(|| row.get("keyword"))
+                .map(|v| match v {
+                    Value::String(s) => s.trim().to_string(),
+                    Value::Number(n) => n.to_string(),
+                    _ => String::new(),
+                })
+                .unwrap_or_default();
+            let series_id = if sid_raw.len() >= 6
+                && sid_raw.len() <= 30
+                && sid_raw.chars().all(|c| c.is_ascii_digit())
+            {
+                sid_raw
+            } else {
+                String::new()
+            };
+            let text_raw = row
+                .get("name")
+                .or_else(|| row.get("content"))
+                .or_else(|| row.get("word"))
+                .or_else(|| row.get("query"))
+                .or_else(|| book.get("series_title"))
+                .or_else(|| book.get("book_name"))
+                .or_else(|| book.get("title"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let text = clean_title(text_raw);
+            if text.is_empty() {
+                continue;
+            }
+            let key = format!("{series_id}:{text}");
+            if !seen.insert(key) {
+                continue;
+            }
+            let cover_raw = row
+                .get("pic_url")
+                .or_else(|| book.get("series_cover"))
+                .or_else(|| book.get("thumb_url"))
+                .or_else(|| book.get("cover"))
+                .or_else(|| row.get("cover"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let subtitle_raw = row
+                .get("sug_abstract")
+                .or_else(|| row.get("sub_title"))
+                .or_else(|| row.get("tag"))
+                .or_else(|| book.get("category"))
+                .or_else(|| book.get("tags_text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let kind = if series_id.is_empty() { "keyword" } else { "series" };
+            items.push(super::hongguo::SearchSuggestItem {
+                text,
+                series_id,
+                cover: normalize_cover(cover_raw),
+                subtitle: clean_title(subtitle_raw),
+                kind: kind.to_string(),
+            });
+            if items.len() >= 10 {
+                break;
+            }
+        }
+    }
+    if items.is_empty() {
+        if let Some(arr) = data.get("query_result").and_then(|v| v.as_array()) {
+            for raw in arr {
+                let text = raw.as_str().map(clean_title).unwrap_or_default();
+                if text.is_empty() || !seen.insert(format!(":{text}")) {
+                    continue;
+                }
+                items.push(super::hongguo::SearchSuggestItem {
+                    text,
+                    series_id: String::new(),
+                    cover: String::new(),
+                    subtitle: String::new(),
+                    kind: "keyword".to_string(),
+                });
+                if items.len() >= 10 {
+                    break;
+                }
+            }
+        }
+    }
+    items
+}
+
+/// 实时线上搜索联想（`/reading/bookapi/search/suggest/v`，支持短剧与未上线预告季联想）。
+pub async fn fetch_search_suggest(
+    keyword: &str,
+) -> Result<super::hongguo::SearchSuggestResponse, String> {
+    let q = keyword.trim();
+    if q.is_empty() {
+        return Ok(super::hongguo::SearchSuggestResponse {
+            success: true,
+            items: Vec::new(),
+        });
+    }
+    let identity = get_device_identity().await?;
+    let params: Vec<(&str, String)> = vec![
+        ("query", q.chars().take(60).collect()),
+        ("tab_type", "11".into()),
+    ];
+
+    if let Ok(signed) = signed_v5_read_request(
+        "api5-normal-lq.fqnovel.com",
+        "/reading/bookapi/search/suggest/v",
+        &params,
+        &identity,
+    ) {
+        if let Ok(payload) = send_signed_get_json(&signed).await {
+            let items = parse_search_suggestions(&payload);
+            if !items.is_empty() {
+                return Ok(super::hongguo::SearchSuggestResponse {
+                    success: true,
+                    items,
+                });
+            }
+        }
+    }
+
+    if let Ok(signed) = signed_account_request(
+        "api5-normal-lq.fqnovel.com",
+        "/reading/bookapi/search/suggest/v",
+        &params,
+        &identity,
+        None,
+        false,
+        &[("x-tt-store-region", "cn"), ("x-tt-store-region-src", "did")],
+    ) {
+        if let Ok(payload) = send_signed_get_json(&signed).await {
+            return Ok(super::hongguo::SearchSuggestResponse {
+                success: true,
+                items: parse_search_suggestions(&payload),
+            });
+        }
+    }
+
+    Ok(super::hongguo::SearchSuggestResponse {
+        success: true,
+        items: Vec::new(),
     })
 }
 
@@ -2161,5 +2505,57 @@ mod tests {
         assert_eq!(results[1].episode_count, 97);
         assert_eq!(results[2].series_title, "双界递援，与大夏共抗兽灾第三季");
         assert_eq!(results[2].episode_count, 131);
+    }
+
+    #[test]
+    fn test_bare_season_highlight_does_not_override_full_title() {
+        let cells = vec![json!({
+            "show_type": 659,
+            "search_high_light": { "title": { "text": "第1季" } },
+            "video_data": [
+                {
+                    "series_id": "7713254734773095448",
+                    "title": "双界递援，与大夏共抗兽灾",
+                    "content_type": 1004,
+                    "episode_cnt": 101
+                }
+            ]
+        })];
+        let results = extract_search_results_from_cells(&cells);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].series_title, "双界递援，与大夏共抗兽灾");
+    }
+
+    #[test]
+    fn test_parse_search_suggestions_v2_and_fallback() {
+        let payload_v2 = json!({
+            "code": 0,
+            "data": {
+                "query_result_v2": [
+                    {
+                        "name": "双界递援，与大夏共抗兽灾第二季",
+                        "keyword": "7718351089203956760",
+                        "sug_abstract": "97集 · 玄幻",
+                        "pic_url": "https://example.com/a.webp"
+                    },
+                    {
+                        "name": "双界递援"
+                    }
+                ]
+            }
+        });
+        let items = parse_search_suggestions(&payload_v2);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].series_id, "7718351089203956760");
+        assert_eq!(items[0].kind, "series");
+        assert_eq!(items[1].kind, "keyword");
+
+        let payload_plain = json!({
+            "code": 0,
+            "data": { "query_result": ["公路求生榜一", "公路求生榜一第五季"] }
+        });
+        let items2 = parse_search_suggestions(&payload_plain);
+        assert_eq!(items2.len(), 2);
+        assert_eq!(items2[1].text, "公路求生榜一第五季");
     }
 }

@@ -70,6 +70,31 @@ export function setAndroidImmersiveFullscreen(enabled) {
   } catch {}
 }
 
+export function setAndroidScreenBrightness(level) {
+  if (typeof window === 'undefined') return false;
+  try {
+    const fn = window.HongguoNativePlayer?.setScreenBrightness;
+    if (typeof fn !== 'function') return false;
+    fn.call(window.HongguoNativePlayer, Number(level));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getAndroidScreenBrightness() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const fn = window.HongguoNativePlayer?.getScreenBrightness;
+    if (typeof fn !== 'function') return null;
+    const raw = Number(fn.call(window.HongguoNativePlayer));
+    if (Number.isFinite(raw) && raw >= 0 && raw <= 1) return raw;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function openNativePlayer({
   url,
   title = '',

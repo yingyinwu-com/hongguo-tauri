@@ -565,6 +565,8 @@ export default function App() {
           <PlayerModal
             drama={selectedDrama}
             isFavorited={favoriteIds.has(selectedDrama.series_id)}
+            accountSignedIn={Boolean(accountStatus?.signed_in)}
+            onOpenAccount={() => setAccountOpen(true)}
             onToggleFavorite={handleToggleFavorite}
             onSeriesSeen={handleSeriesSeen}
             onOpenDiagnostics={() => setActiveTab('diagnostics')}

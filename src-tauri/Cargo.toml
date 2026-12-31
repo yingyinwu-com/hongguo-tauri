@@ -1,6 +1,6 @@
 [package]
 name = "hongguo"
-version = "1.1.1"
+version = "1.2.0"
 description = "红果极速版"
 edition = "2021"
 
@@ -15,7 +15,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["gzip", "json", "stream"] }
 regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl", "perf-cache"] }
 tokio = { version = "1", features = ["sync", "time", "rt", "rt-multi-thread", "macros", "fs", "process", "net", "io-util"] }
 url = "2"
@@ -29,10 +29,15 @@ hex = "0.4"
 rand = "0.8"
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "gzip", "json", "stream"] }
+
+[target.'cfg(not(windows))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "json", "stream"] }
+
 [profile.release]
-# 保留完整符号并避免极致压缩（lto/opt-level="z"/strip），防止火绒等杀软启发式误报
-codegen-units = 16
-lto = false
-opt-level = 3
-panic = "unwind"
-strip = false
+codegen-units = 1
+lto = true
+opt-level = "z"
+panic = "abort"
+strip = true

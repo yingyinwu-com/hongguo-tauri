@@ -26,6 +26,7 @@ import {
   Contrast,
   Check,
   HardDrive,
+  Fingerprint,
 } from 'lucide-react';
 import {
   APP_VERSION,
@@ -41,10 +42,12 @@ import {
   getHotUpdateState,
   installHevcExtension,
   openExternalUrl,
+  rotateDeviceFingerprint,
   saveAppSettings,
   setCustomFfmpegPath,
   startHotUpdate,
 } from '../lib/api';
+import { clearCoverCache } from '../lib/coverCache';
 import {
   clearSearchHistory,
   clearWatchHistory,
@@ -142,6 +145,7 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
   const [bypassProxyDirect, setBypassProxyDirect] = useState(true);
   const [hevcStatus, setHevcStatus] = useState(null);
   const [hevcInstalling, setHevcInstalling] = useState(false);
+  const [resettingDevice, setResettingDevice] = useState(false);
   const [hevcState, setHevcState] = useState({ progress: 0, status: '', error: '' });
   const backupInputRef = React.useRef(null);
   const [saving, setSaving] = useState(false);
@@ -938,6 +942,27 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
             className="inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-2 text-xs hover:bg-accent"
           >
             清空搜索历史
+          </button>
+          <button
+            type="button"
+            disabled={resettingDevice}
+            onClick={async () => {
+              setResettingDevice(true);
+              setError('');
+              try {
+                const info = await rotateDeviceFingerprint();
+                clearCoverCache();
+                setNotice(`已重置匿名设备身份${info?.device_model ? `（当前机型：${info.device_model}）` : ''}，遇风控或加载异常时生效`);
+              } catch (err) {
+                setError(String(err?.message || err));
+              } finally {
+                setResettingDevice(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-2 text-xs hover:bg-accent disabled:opacity-50"
+          >
+            {resettingDevice ? <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" /> : <Fingerprint className="h-3.5 w-3.5 text-primary" />}
+            重置匿名设备身份
           </button>
         </div>
       </section>

@@ -90,6 +90,21 @@ function findNextElement(current, direction, candidates) {
 export function useTvNavigation({ containerRef, onBack, enabled = true }) {
   useEffect(() => {
     if (!enabled) return undefined;
+    let lastBackAt = 0;
+
+    const triggerBackOnce = () => {
+      if (!onBack) return;
+      const now = Date.now();
+      if (now - lastBackAt < 260) return;
+      lastBackAt = now;
+      onBack();
+    };
+
+    const isBackKey = (key, isTextInput) =>
+      key === 'Escape' ||
+      key === 'BrowserBack' ||
+      key === 'GoBack' ||
+      (key === 'Backspace' && !isTextInput);
 
     const handleKeyDown = (e) => {
       const container = containerRef?.current || document.body;
@@ -97,11 +112,10 @@ export function useTvNavigation({ containerRef, onBack, enabled = true }) {
       const tag = String(active?.tagName || '').toLowerCase();
       const isTextInput = tag === 'input' || tag === 'textarea';
 
-      if (e.key === 'Escape' || e.key === 'BrowserBack' || (e.key === 'Backspace' && !isTextInput)) {
-        if (onBack) {
-          e.preventDefault();
-          onBack();
-        }
+      if (isBackKey(e.key, isTextInput)) {
+        if (e.repeat) return;
+        e.preventDefault();
+        triggerBackOnce();
         return;
       }
 
@@ -133,7 +147,20 @@ export function useTvNavigation({ containerRef, onBack, enabled = true }) {
       }
     };
 
+    const handleKeyUp = (e) => {
+      // 兼容部分电视遥控器仅在松开时派发返回键事件
+      if (e.key === 'Escape' || e.key === 'BrowserBack' || e.key === 'GoBack') {
+        if (Date.now() - lastBackAt < 260) return;
+        e.preventDefault();
+        triggerBackOnce();
+      }
+    };
+
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
   }, [containerRef, onBack, enabled]);
 }

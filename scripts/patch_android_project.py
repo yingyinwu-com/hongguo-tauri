@@ -35,12 +35,14 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import android.util.Rational
 import android.util.TypedValue
 import android.view.Gravity
@@ -77,9 +79,14 @@ class NativePlayerActivity : AppCompatActivity() {
     private var player: ExoPlayer? = null
     private lateinit var playerView: PlayerView
     private lateinit var loadingView: ProgressBar
+    private lateinit var gestureHud: TextView
     private lateinit var topBar: LinearLayout
     private lateinit var speedBtn: TextView
     private lateinit var fitBtn: TextView
+
+    private val hideGestureHudRunnable = Runnable {
+        if (::gestureHud.isInitialized) gestureHud.visibility = View.GONE
+    }
 
     private var currentSpeed: Float = 1.0f
     private var fitMode: String = "contain"
@@ -161,19 +168,106 @@ class NativePlayerActivity : AppCompatActivity() {
             var downX = 0f
             var downY = 0f
             var downAt = 0L
-            setOnTouchListener { _, ev ->
+            var gestureMode = ""
+            var startBrightness = 0.6f
+            var startVolume = 0
+            var maxVolume = 15
+            var startPosMsGesture = 0L
+            var durationMsGesture = 0L
+            var lastSeekTargetMs = 0L
+            val audioMgr = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            setOnTouchListener { v, ev ->
+                if (isTvDevice) return@setOnTouchListener false
                 when (ev.actionMasked) {
                     android.view.MotionEvent.ACTION_DOWN -> {
                         downX = ev.x
                         downY = ev.y
                         downAt = System.currentTimeMillis()
+                        gestureMode = ""
+                        val curAttr = window.attributes.screenBrightness
+                        startBrightness = if (curAttr in 0.0f..1.0f) {
+                            curAttr
+                        } else {
+                            try {
+                                (Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f)
+                                    .coerceIn(0.05f, 1.0f)
+                            } catch (_: Throwable) {
+                                0.6f
+                            }
+                        }
+                        maxVolume = (audioMgr?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+                        startVolume = audioMgr?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: (maxVolume / 2)
+                        startPosMsGesture = (player?.currentPosition ?: 0L).coerceAtLeast(0L)
+                        durationMsGesture = (player?.duration ?: 0L).coerceAtLeast(0L)
+                        lastSeekTargetMs = startPosMsGesture
                     }
-                    android.view.MotionEvent.ACTION_UP -> {
-                        val moved = kotlin.math.hypot((ev.x - downX).toDouble(), (ev.y - downY).toDouble())
-                        val dt = System.currentTimeMillis() - downAt
-                        if (moved < dp(18).toDouble() && dt < 400L) {
-                            toggleControls()
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        val dx = ev.x - downX
+                        val dy = ev.y - downY
+                        if (gestureMode.isEmpty()) {
+                            val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble())
+                            if (dist < dp(14).toDouble()) return@setOnTouchListener false
+                            gestureMode = if (kotlin.math.abs(dx) >= kotlin.math.abs(dy) && durationMsGesture > 0L) {
+                                "seek"
+                            } else if (kotlin.math.abs(dy) > kotlin.math.abs(dx)) {
+                                if (downX < (v.width / 2f)) "brightness" else "volume"
+                            } else {
+                                return@setOnTouchListener false
+                            }
+                        }
+                        when (gestureMode) {
+                            "brightness" -> {
+                                val range = (v.height * 0.65f).coerceAtLeast(dp(180).toFloat())
+                                val next = (startBrightness - dy / range).coerceIn(0.05f, 1.0f)
+                                window.attributes = window.attributes.apply {
+                                    screenBrightness = next
+                                }
+                                showGestureHud("亮度 ${(next * 100f).toInt()}%")
+                                return@setOnTouchListener true
+                            }
+                            "volume" -> {
+                                val range = (v.height * 0.65f).coerceAtLeast(dp(180).toFloat())
+                                val ratio = (startVolume.toFloat() / maxVolume.toFloat() - dy / range).coerceIn(0f, 1f)
+                                val nextVol = (ratio * maxVolume).toInt().coerceIn(0, maxVolume)
+                                try {
+                                    audioMgr?.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+                                } catch (_: Throwable) {
+                                }
+                                showGestureHud("音量 ${(nextVol * 100f / maxVolume).toInt()}%")
+                                return@setOnTouchListener true
+                            }
+                            "seek" -> {
+                                val spanMs = (durationMsGesture * 0.55f).toLong().coerceIn(45_000L, 180_000L)
+                                val widthPx = v.width.toFloat().coerceAtLeast(dp(240).toFloat())
+                                val deltaMs = ((dx / widthPx) * spanMs.toFloat()).toLong()
+                                val targetMs = (startPosMsGesture + deltaMs).coerceIn(0L, durationMsGesture)
+                                lastSeekTargetMs = targetMs
+                                val deltaSec = ((targetMs - startPosMsGesture) / 1000L).toInt()
+                                val sign = if (deltaSec >= 0) "+" else ""
+                                showGestureHud("${formatGestureTime(targetMs)} / ${formatGestureTime(durationMsGesture)} (${sign}${deltaSec}s)")
+                                return@setOnTouchListener true
+                            }
+                        }
+                    }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                        if (gestureMode == "seek") {
+                            player?.seekTo(lastSeekTargetMs)
+                            scheduleHideGestureHud()
+                            gestureMode = ""
                             return@setOnTouchListener true
+                        }
+                        if (gestureMode.isNotEmpty()) {
+                            scheduleHideGestureHud()
+                            gestureMode = ""
+                            return@setOnTouchListener true
+                        }
+                        if (ev.actionMasked == android.view.MotionEvent.ACTION_UP) {
+                            val moved = kotlin.math.hypot((ev.x - downX).toDouble(), (ev.y - downY).toDouble())
+                            val dt = System.currentTimeMillis() - downAt
+                            if (moved < dp(18).toDouble() && dt < 400L) {
+                                toggleControls()
+                                return@setOnTouchListener true
+                            }
                         }
                     }
                 }
@@ -196,6 +290,27 @@ class NativePlayerActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER)
         )
 
+        gestureHud = TextView(this).apply {
+            visibility = View.GONE
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.argb(205, 18, 18, 22))
+                setStroke(dp(1), Color.argb(55, 255, 255, 255))
+            }
+        }
+        root.addView(
+            gestureHud,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        )
+
         topBar = buildTopBar(title, subtitle, hasPrev, hasNext).apply {
             visibility = View.GONE
         }
@@ -214,6 +329,25 @@ class NativePlayerActivity : AppCompatActivity() {
             hideAllControls()
         }
         initPlayer(currentUrl, startPosMs)
+    }
+
+    private fun showGestureHud(text: String) {
+        if (!::gestureHud.isInitialized) return
+        mainHandler.removeCallbacks(hideGestureHudRunnable)
+        gestureHud.text = text
+        gestureHud.visibility = View.VISIBLE
+    }
+
+    private fun scheduleHideGestureHud() {
+        mainHandler.removeCallbacks(hideGestureHudRunnable)
+        mainHandler.postDelayed(hideGestureHudRunnable, 450L)
+    }
+
+    private fun formatGestureTime(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val m = totalSec / 60L
+        val s = totalSec % 60L
+        return String.format("%02d:%02d", m, s)
     }
 
     @OptIn(UnstableApi::class)
@@ -638,9 +772,15 @@ class NativePlayerActivity : AppCompatActivity() {
                 }
                 KeyEvent.KEYCODE_BACK,
                 KeyEvent.KEYCODE_ESCAPE -> {
-                    finishWithAction("close")
+                    if (event.repeatCount == 0) {
+                        finishWithAction("close")
+                    }
                     return true
                 }
+            }
+        } else if (event.action == KeyEvent.ACTION_UP) {
+            if (resultSent && (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE)) {
+                return true
             }
         }
         return super.dispatchKeyEvent(event)
@@ -893,6 +1033,38 @@ class MainActivity : TauriActivity() {
         immersiveFullscreen = enabled
         runOnUiThread {
             applyImmersiveSystemBars(enabled)
+        }
+    }
+
+    fun setScreenBrightness(level: Float) {
+        runOnUiThread {
+            try {
+                window.attributes = window.attributes.apply {
+                    screenBrightness = if (level < 0f) {
+                        WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    } else {
+                        level.coerceIn(0.05f, 1.0f)
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun getScreenBrightness(): Float {
+        return try {
+            val cur = window.attributes.screenBrightness
+            if (cur in 0.0f..1.0f) {
+                cur
+            } else {
+                val sys = android.provider.Settings.System.getInt(
+                    contentResolver,
+                    android.provider.Settings.System.SCREEN_BRIGHTNESS
+                )
+                (sys / 255f).coerceIn(0.05f, 1.0f)
+            }
+        } catch (_: Throwable) {
+            0.6f
         }
     }
 
@@ -1190,6 +1362,14 @@ class MainActivity : TauriActivity() {
         fun setImmersiveFullscreen(enabled: Boolean) {
             activity.setImmersiveFullscreen(enabled)
         }
+
+        @JavascriptInterface
+        fun setScreenBrightness(level: Float) {
+            activity.setScreenBrightness(level)
+        }
+
+        @JavascriptInterface
+        fun getScreenBrightness(): Float = activity.getScreenBrightness()
     }
 
     companion object {

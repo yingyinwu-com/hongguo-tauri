@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Clock, Heart, Trash2, Play } from 'lucide-react';
 import { getFavorites, getWatchHistory, removeWatchHistory } from '../lib/storage';
+import { getCoverFallbackUrl } from '../lib/coverCache';
 
 function formatClock(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -9,7 +10,7 @@ function formatClock(sec) {
   return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
 }
 
-export default function TvHistoryPage({ favorites, onToggleFavorite, onSelectDrama }) {
+export default function TvHistoryPage({ favorites, largeScale = false, onToggleFavorite, onSelectDrama }) {
   const [subTab, setSubTab] = useState('history'); // 'history' | 'favorites'
   const [history, setHistory] = useState(() => getWatchHistory());
   const [manageMode, setManageMode] = useState(false);
@@ -96,7 +97,13 @@ export default function TvHistoryPage({ favorites, onToggleFavorite, onSelectDra
           </span>
         </div>
       ) : (
-        <div className="grid grid-cols-3 gap-5 md:grid-cols-4 lg:grid-cols-5">
+        <div
+          className={`grid ${
+            largeScale
+              ? 'grid-cols-2 gap-6 md:grid-cols-3 lg:grid-cols-4'
+              : 'grid-cols-3 gap-5 md:grid-cols-4 lg:grid-cols-5'
+          }`}
+        >
           {list.map((item) => (
             <button
               key={item.series_id}
@@ -114,6 +121,15 @@ export default function TvHistoryPage({ favorites, onToggleFavorite, onSelectDra
                     alt={item.series_title}
                     loading="lazy"
                     referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const fb = getCoverFallbackUrl(e.currentTarget.src);
+                      if (fb && !e.currentTarget.dataset.fbTried) {
+                        e.currentTarget.dataset.fbTried = '1';
+                        e.currentTarget.src = fb;
+                      } else {
+                        e.currentTarget.style.visibility = 'hidden';
+                      }
+                    }}
                     className="h-full w-full object-cover"
                   />
                 ) : (
@@ -139,10 +155,16 @@ export default function TvHistoryPage({ favorites, onToggleFavorite, onSelectDra
                 </div>
               </div>
               <div className="flex flex-1 flex-col justify-center gap-1 px-3.5 py-3">
-                <span className="line-clamp-1 text-[16px] font-semibold text-zinc-100">
+                <span
+                  className={
+                    largeScale
+                      ? 'line-clamp-2 text-[20px] font-bold leading-snug text-zinc-100'
+                      : 'line-clamp-1 text-[16px] font-semibold text-zinc-100'
+                  }
+                >
                   {item.series_title}
                 </span>
-                <span className="line-clamp-1 text-xs text-zinc-400">
+                <span className={`line-clamp-1 text-zinc-400 ${largeScale ? 'text-sm' : 'text-xs'}`}>
                   {manageMode
                     ? '按确定移除此项'
                     : subTab === 'history'

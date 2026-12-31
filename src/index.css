@@ -183,10 +183,10 @@
 
 @keyframes danmaku-scroll {
   from {
-    transform: translateX(0);
+    transform: translate3d(0, 0, 0);
   }
   to {
-    transform: translateX(calc(-100% - 100vw));
+    transform: translate3d(var(--dm-to, calc(-100% - 100vw)), 0, 0);
   }
 }
 
@@ -196,6 +196,7 @@
   animation-fill-mode: forwards;
   white-space: nowrap;
   left: 100%;
+  will-change: transform;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9), 0 0 6px rgba(0, 0, 0, 0.65);
 }
 

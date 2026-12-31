@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Search, Loader2, AlertCircle, CheckCircle2, Flame, TrendingUp, Play, Trash2 } from 'lucide-react';
-import { browseCatalog, inferDramaSource, searchAllSources, searchDramas, SOURCES } from '../lib/api';
-import { clearSearchHistory, getSearchHistory, pushSearchHistory } from '../lib/storage';
+import { browseCatalog, inferDramaSource, prewarmDeviceIdentity, searchAllSources, searchDramas, searchSuggest, SOURCES } from '../lib/api';
+import { clearSearchHistory, getPrefs, getSearchHistory, pushSearchHistory, savePrefs } from '../lib/storage';
 import DramaCard from '../components/DramaCard.jsx';
 
 const SEARCH_TABS = [{ id: 'all', label: '全源并发' }, ...SOURCES];
@@ -13,7 +13,10 @@ const HOT_KEYWORDS = [
 
 export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorite, focusSignal = 0 }) {
   const inputRef = useRef(null);
-  const [sourceTab, setSourceTab] = useState('all');
+  const [sourceTab, setSourceTab] = useState(() => {
+    const saved = getPrefs().defaultSearchSource;
+    return SEARCH_TABS.some((t) => t.id === saved) ? saved : 'all';
+  });
   const [keyword, setKeyword] = useState('');
   const [activeKeyword, setActiveKeyword] = useState('');
   const [history, setHistory] = useState(() => getSearchHistory());
@@ -32,12 +35,66 @@ export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorit
   const [hotRanks, setHotRanks] = useState([]);
   const [loadingRanks, setLoadingRanks] = useState(true);
 
+  // 实时线上搜索联想状态
+  const [suggestions, setSuggestions] = useState([]);
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [suggestIdx, setSuggestIdx] = useState(-1);
+  const [suggestLoading, setSuggestLoading] = useState(false);
+  const suggestSeqRef = useRef(0);
+  const skipSuggestRef = useRef(false);
+  const blurTimerRef = useRef(null);
+
   useEffect(() => {
     const rafId = window.requestAnimationFrame(() => {
       inputRef.current?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(rafId);
   }, [focusSignal]);
+
+  useEffect(() => {
+    prewarmDeviceIdentity();
+  }, []);
+
+  useEffect(() => {
+    if (skipSuggestRef.current) {
+      skipSuggestRef.current = false;
+      return undefined;
+    }
+    const kw = String(keyword || '').trim();
+    if (!kw) {
+      setSuggestions([]);
+      setSuggestOpen(false);
+      setSuggestIdx(-1);
+      setSuggestLoading(false);
+      return undefined;
+    }
+    const seq = ++suggestSeqRef.current;
+    const timer = window.setTimeout(() => {
+      setSuggestLoading(true);
+      searchSuggest(kw)
+        .then((res) => {
+          if (suggestSeqRef.current !== seq) return;
+          const items = Array.isArray(res?.items) ? res.items : [];
+          setSuggestions(items);
+          setSuggestIdx(-1);
+          setSuggestOpen(items.length > 0 && document.activeElement === inputRef.current);
+        })
+        .catch(() => {
+          if (suggestSeqRef.current === seq) {
+            setSuggestions([]);
+            setSuggestOpen(false);
+          }
+        })
+        .finally(() => {
+          if (suggestSeqRef.current === seq) setSuggestLoading(false);
+        });
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [keyword]);
+
+  useEffect(() => () => {
+    if (blurTimerRef.current) window.clearTimeout(blurTimerRef.current);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -61,6 +118,10 @@ export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorit
     const kw = String(rawKw ?? keyword).trim();
     const tab = tabOverride || sourceTab;
     if (!kw) return;
+    suggestSeqRef.current += 1;
+    skipSuggestRef.current = true;
+    setSuggestOpen(false);
+    setSuggestIdx(-1);
     setKeyword(kw);
     setActiveKeyword(kw);
     setLoading(true);
@@ -119,6 +180,7 @@ export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorit
 
   const handleTabChange = (tabId) => {
     setSourceTab(tabId);
+    savePrefs({ defaultSearchSource: tabId });
     if (activeKeyword) {
       runSearch(activeKeyword, tabId);
     }
@@ -131,7 +193,25 @@ export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorit
 
   const onSubmit = (e) => {
     e.preventDefault();
+    if (suggestOpen && suggestIdx >= 0 && suggestions[suggestIdx]) {
+      runSearch(suggestions[suggestIdx].text);
+      return;
+    }
     runSearch(keyword);
+  };
+
+  const handleInputKeyDown = (e) => {
+    if (!suggestOpen || suggestions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSuggestIdx((prev) => (prev + 1) % suggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSuggestIdx((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1));
+    } else if (e.key === 'Escape') {
+      setSuggestOpen(false);
+      setSuggestIdx(-1);
+    }
   };
 
   return (
@@ -156,7 +236,7 @@ export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorit
         </div>
       </div>
 
-      <form onSubmit={onSubmit} className="flex max-w-2xl gap-2.5">
+      <form onSubmit={onSubmit} className="relative flex max-w-2xl gap-2.5">
         <div className="relative flex-1">
           <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input
@@ -165,9 +245,73 @@ export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorit
             type="text"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
+            onKeyDown={handleInputKeyDown}
+            onFocus={() => {
+              if (blurTimerRef.current) window.clearTimeout(blurTimerRef.current);
+              if (suggestions.length > 0 && keyword.trim()) setSuggestOpen(true);
+            }}
+            onBlur={() => {
+              blurTimerRef.current = window.setTimeout(() => setSuggestOpen(false), 150);
+            }}
             placeholder="输入短剧名称关键词，如：闪婚、修仙..."
             className="w-full rounded-xl border border-border/80 bg-card/75 py-2.5 pl-10 pr-4 text-sm outline-none ring-primary/35 backdrop-blur-md transition-all focus:border-primary/50 focus:ring-2"
           />
+          {suggestOpen && suggestions.length > 0 && (
+            <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 overflow-hidden rounded-xl border border-border bg-card py-1 shadow-2xl">
+              {suggestions.map((item, idx) => {
+                const active = idx === suggestIdx;
+                return (
+                  <div
+                    key={`${item.series_id || 'kw'}-${item.text}`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => runSearch(item.text)}
+                    className={`flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2 text-xs transition-colors ${
+                      active ? 'bg-primary/12 text-primary' : 'text-foreground hover:bg-secondary/75'
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      {item.series_id ? (
+                        <Play className="h-3.5 w-3.5 shrink-0 text-primary/80" />
+                      ) : (
+                        <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium">{item.text}</p>
+                        {item.subtitle && (
+                          <p className="truncate text-[10.5px] text-muted-foreground">{item.subtitle}</p>
+                        )}
+                      </div>
+                    </div>
+                    {item.series_id && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSuggestOpen(false);
+                          onSelectDrama({
+                            series_id: item.series_id,
+                            series_title: item.text,
+                            cover: '',
+                            source: 'hongguo',
+                          });
+                        }}
+                        className="shrink-0 rounded-md border border-primary/25 bg-primary/10 px-2.5 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary hover:text-primary-foreground"
+                      >
+                        直达
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {suggestLoading && (
+                <div className="flex items-center justify-center gap-1.5 py-1.5 text-[10.5px] text-muted-foreground">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <span>正在更新联想...</span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
         <button
           type="submit"

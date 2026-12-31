@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { allocateDanmakuTrack } from '../lib/danmakuTrack';
+import DanmakuLayer from '../components/DanmakuLayer.jsx';
+import { allocateDanmakuTrack, createDanmakuClock } from '../lib/danmakuTrack';
 import {
   Heart,
   ChevronUp,
@@ -20,7 +21,7 @@ import {
   Flame,
   Repeat,
   Monitor,
-  Keyboard,
+  Info,
   Eye,
   EyeOff,
 } from 'lucide-react';
@@ -102,7 +103,15 @@ export default function ImmersivePage({
   const [loadingPlay, setLoadingPlay] = useState(false);
   const [playError, setPlayError] = useState('');
   const [isPlaying, setIsPlaying] = useState(true);
-  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(() => {
+    const saved = Number(getPrefs().volume ?? 1);
+    return Number.isFinite(saved) ? Math.min(1, Math.max(0, saved)) : 1;
+  });
+  const [muted, setMuted] = useState(() => {
+    const saved = Number(getPrefs().volume ?? 1);
+    return Number.isFinite(saved) && saved === 0;
+  });
+  const [volumeOpen, setVolumeOpen] = useState(false);
   const [speed, setSpeed] = useState(() => {
     const saved = Number(getPrefs().playbackSpeed);
     return SPEEDS.includes(saved) ? saved : 1;
@@ -126,16 +135,27 @@ export default function ImmersivePage({
 
   const videoRef = useRef(null);
   const containerRef = useRef(null);
+  const volumeBoxRef = useRef(null);
+  const volumeVerticalDraggingRef = useRef(false);
+  const lastVolumeRef = useRef(volume > 0 ? volume : 0.8);
+  const volumeRef = useRef(volume);
+  const mutedRef = useRef(muted);
+  volumeRef.current = volume;
+  mutedRef.current = muted;
   const wheelLockRef = useRef(0);
   const touchStartYRef = useRef(null);
   const touchStartXRef = useRef(null);
   const touchStartTimeRef = useRef(0);
   const touchAxisRef = useRef(null); // null | 'x' | 'y'
+  const seekGestureRef = useRef(null);
+  const seekHudTimerRef = useRef(null);
   const lastSwipeAtRef = useRef(0);
+  const [seekHud, setSeekHud] = useState(null);
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const firedDanmakuRef = useRef(new Set());
   const danmakuTracksRef = useRef([]);
+  const danmakuClockRef = useRef(createDanmakuClock(true));
   const lastTimeRef = useRef(0);
   const lastSaveRef = useRef(0);
   const detailCacheRef = useRef(new Map());
@@ -148,6 +168,7 @@ export default function ImmersivePage({
   // 组件卸载时释放视频连接，避免返回列表后占用 WebView 连接池
   useEffect(() => {
     return () => {
+      if (seekHudTimerRef.current) clearTimeout(seekHudTimerRef.current);
       const v = videoRef.current;
       if (v) {
         try {
@@ -164,8 +185,8 @@ export default function ImmersivePage({
     if (!v) return;
     // 用 volume = 0 替代 muted 属性，规避部分 Windows 系统关闭动画时静音起播卡住的问题
     v.muted = false;
-    v.volume = muted ? 0 : 1;
-  }, [muted, playUrl]);
+    v.volume = muted ? 0 : volume;
+  }, [muted, volume, playUrl]);
 
   // 打开影院播放器时立即暂停沉浸刷剧背景视频，彻底杜绝双重播放
   useEffect(() => {
@@ -198,6 +219,51 @@ export default function ImmersivePage({
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 2000);
   }, []);
+
+  const applyVolume = useCallback((nextVal, { toast = false, persist = true } = {}) => {
+    const clamped = Math.min(1, Math.max(0, Math.round((Number(nextVal) || 0) * 100) / 100));
+    if (clamped > 0) lastVolumeRef.current = clamped;
+    const v = videoRef.current;
+    if (v) {
+      v.muted = false;
+      v.volume = clamped;
+    }
+    setVolume(clamped);
+    setMuted(clamped === 0);
+    if (persist) {
+      savePrefs({ volume: clamped });
+    }
+    if (toast) {
+      showToast(clamped === 0 ? '已静音' : `音量 ${Math.round(clamped * 100)}%`);
+    }
+    return clamped;
+  }, [showToast]);
+
+  useEffect(() => {
+    if (!volumeOpen) return undefined;
+    const onPointerDown = (e) => {
+      if (volumeBoxRef.current && !volumeBoxRef.current.contains(e.target)) {
+        setVolumeOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [volumeOpen]);
+
+  useEffect(() => {
+    const box = volumeBoxRef.current;
+    if (!box) return undefined;
+    const onWheel = (e) => {
+      if (Math.abs(e.deltaY) < 4) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const baseVol = mutedRef.current ? 0 : volumeRef.current;
+      const step = e.deltaY < 0 ? 0.05 : -0.05;
+      applyVolume(baseVol + step, { toast: true });
+    };
+    box.addEventListener('wheel', onWheel, { passive: false });
+    return () => box.removeEventListener('wheel', onWheel);
+  }, [applyVolume, loadingFeed, dramas.length]);
 
   const changeSpeed = useCallback((nextSpeed) => {
     const safe = SPEEDS.includes(Number(nextSpeed))
@@ -335,10 +401,23 @@ export default function ImmersivePage({
     setLoadingPlay(true);
     setCurrentTime(0);
     setDuration(0);
+    setDanmakuList([]);
     setActiveDanmaku([]);
     firedDanmakuRef.current = new Set();
     danmakuTracksRef.current = [];
+    danmakuClockRef.current.reset(true);
     lastTimeRef.current = 0;
+
+    // 并发请求本集弹幕，不等待播放直链
+    getDanmaku(seriesId, ep.vid)
+      .then((res) => {
+        if (loadSeqRef.current === seq) {
+          setDanmakuList(Array.isArray(res?.items) ? res.items : []);
+        }
+      })
+      .catch(() => {
+        if (loadSeqRef.current === seq) setDanmakuList([]);
+      });
 
     try {
       const res = await fetchPlayUrlCached(seriesId, ep.vid);
@@ -359,16 +438,6 @@ export default function ImmersivePage({
     } finally {
       if (loadSeqRef.current === seq) setLoadingPlay(false);
     }
-
-    getDanmaku(seriesId, ep.vid)
-      .then((res) => {
-        if (loadSeqRef.current === seq) {
-          setDanmakuList(Array.isArray(res?.items) ? res.items : []);
-        }
-      })
-      .catch(() => {
-        if (loadSeqRef.current === seq) setDanmakuList([]);
-      });
   }, [fetchPlayUrlCached]);
 
   // 切换当前短剧
@@ -549,38 +618,53 @@ export default function ImmersivePage({
       });
     }
 
-    // 触发分时弹幕（基于轨道占用精确防重叠）
-    if (prefs.danmakuEnabled && filteredDanmaku.length > 0) {
+    // 触发分时弹幕（暂停感知墙钟 + 恒定像素速度防追尾重叠）
+    if (!v.paused && v.readyState >= 2) {
+      danmakuClockRef.current.resume();
+    }
+    if (prefs.danmakuEnabled && filteredDanmaku.length > 0 && !v.paused) {
       if (t + 1 < lastTimeRef.current) {
         firedDanmakuRef.current = new Set();
         danmakuTracksRef.current = [];
+        danmakuClockRef.current.reset(true);
         setActiveDanmaku([]);
       }
       const fontSize = Math.max(12, (prefs.danmakuFontSize || 16) - 2);
+      const rowHeight = fontSize + 14;
+      const trackCount = Math.max(3, Math.min(5, Math.floor(144 / rowHeight)));
       const containerWidth = videoRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 480);
-      const duration = 8;
+      const clockNow = danmakuClockRef.current.now();
       const due = [];
       for (let i = 0; i < filteredDanmaku.length; i += 1) {
         const d = filteredDanmaku[i];
         const sec = Number(d.time ?? d.offset ?? d.ts ?? 0);
         if (sec >= lastTimeRef.current && sec <= t + 0.35 && !firedDanmakuRef.current.has(i)) {
           firedDanmakuRef.current.add(i);
-          const row = allocateDanmakuTrack({
+          const alloc = allocateDanmakuTrack({
             tracks: danmakuTracksRef.current,
-            trackCount: 5,
+            trackCount,
             text: d.text,
             fontSize,
-            time: t,
-            duration,
+            now: clockNow,
             containerWidth,
+            gap: 56,
           });
-          if (row < 0) continue;
-          due.push({ id: `${i}_${Date.now()}`, text: d.text, row, duration });
+          if (!alloc) continue;
+          due.push({
+            id: `${i}_${Date.now()}_${due.length}`,
+            text: d.text,
+            color: d.color || '#FFFFFF',
+            row: alloc.track,
+            rowHeight,
+            duration: alloc.duration,
+            travelPx: alloc.travelPx,
+            delay: alloc.delay,
+          });
         }
         if (due.length >= 3) break;
       }
       if (due.length > 0) {
-        setActiveDanmaku((prev) => [...prev.slice(-14), ...due]);
+        setActiveDanmaku((prev) => [...prev.slice(-30), ...due]);
       }
     }
     lastTimeRef.current = t;
@@ -597,7 +681,7 @@ export default function ImmersivePage({
     else goPrev();
   };
 
-  // 触摸上下滑动切换剧集（手机端）
+  // 触摸上下滑动切换剧集、左右滑动调节进度（手机端）
   const handleTouchStart = (e) => {
     if (drawer || loadingFeed || dramas.length === 0) return;
     if (e.target?.closest?.('[data-no-swipe="true"]')) return;
@@ -607,6 +691,15 @@ export default function ImmersivePage({
     touchStartXRef.current = t.clientX;
     touchStartTimeRef.current = Date.now();
     touchAxisRef.current = null;
+    const v = videoRef.current;
+    const startTime = Number(v?.currentTime ?? currentTime) || 0;
+    const dur = Number.isFinite(v?.duration) && v.duration > 0 ? v.duration : (Number(duration) || 0);
+    seekGestureRef.current = {
+      width: Math.max(240, e.currentTarget.getBoundingClientRect().width || 320),
+      startTime,
+      duration: dur,
+      target: startTime,
+    };
     setIsDragging(false);
   };
 
@@ -617,10 +710,23 @@ export default function ImmersivePage({
     const dy = t.clientY - touchStartYRef.current;
     const dx = t.clientX - touchStartXRef.current;
     if (!touchAxisRef.current) {
-      if (Math.abs(dy) < 8 && Math.abs(dx) < 8) return;
+      if (Math.abs(dy) < 10 && Math.abs(dx) < 10) return;
       touchAxisRef.current = Math.abs(dy) >= Math.abs(dx) ? 'y' : 'x';
     }
-    if (touchAxisRef.current !== 'y') return;
+    if (touchAxisRef.current === 'x') {
+      const sg = seekGestureRef.current;
+      if (!sg || sg.duration <= 0) return;
+      if (seekHudTimerRef.current) {
+        clearTimeout(seekHudTimerRef.current);
+        seekHudTimerRef.current = null;
+      }
+      const seekSpan = Math.min(Math.max(sg.duration * 0.55, 45), 180);
+      const delta = (dx / sg.width) * seekSpan;
+      const target = Math.min(sg.duration, Math.max(0, sg.startTime + delta));
+      sg.target = target;
+      setSeekHud({ target, delta: target - sg.startTime, duration: sg.duration });
+      return;
+    }
     // 阻尼跟手反馈，边界处加大阻尼
     const atTopEdge = currentIndex <= 0 && dy > 0;
     const atBottomEdge = currentIndex >= dramas.length - 1 && dy < 0;
@@ -633,12 +739,28 @@ export default function ImmersivePage({
   const handleTouchEnd = (e) => {
     const startY = touchStartYRef.current;
     const axis = touchAxisRef.current;
+    const sg = seekGestureRef.current;
     const elapsed = Date.now() - touchStartTimeRef.current;
     touchStartYRef.current = null;
     touchStartXRef.current = null;
     touchAxisRef.current = null;
+    seekGestureRef.current = null;
     setIsDragging(false);
     setDragOffsetY(0);
+
+    if (axis === 'x') {
+      if (sg && sg.duration > 0 && videoRef.current) {
+        videoRef.current.currentTime = sg.target;
+        setCurrentTime(sg.target);
+        lastSwipeAtRef.current = Date.now();
+        if (seekHudTimerRef.current) clearTimeout(seekHudTimerRef.current);
+        seekHudTimerRef.current = setTimeout(() => {
+          setSeekHud(null);
+          seekHudTimerRef.current = null;
+        }, 450);
+      }
+      return;
+    }
 
     if (startY === null || axis !== 'y') return;
     const t = e.changedTouches?.[0];
@@ -658,8 +780,10 @@ export default function ImmersivePage({
     touchStartYRef.current = null;
     touchStartXRef.current = null;
     touchAxisRef.current = null;
+    seekGestureRef.current = null;
     setIsDragging(false);
     setDragOffsetY(0);
+    setSeekHud(null);
   };
 
   // 键盘快捷键（打开影院播放器时让出按键控制权）
@@ -834,7 +958,7 @@ export default function ImmersivePage({
               className="hidden h-8 w-8 items-center justify-center rounded-full border border-white/12 bg-black/70 text-white/80 transition-colors hover:bg-black/65 hover:text-white md:inline-flex"
               title="快捷键说明"
             >
-              <Keyboard className="h-3.5 w-3.5" />
+              <Info className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
@@ -897,11 +1021,22 @@ export default function ImmersivePage({
                       if (suspendedRef.current) {
                         videoRef.current?.pause();
                         setIsPlaying(false);
+                        danmakuClockRef.current.pause();
                         return;
                       }
                       setIsPlaying(true);
+                      danmakuClockRef.current.resume();
                     }}
-                    onPause={() => setIsPlaying(false)}
+                    onPlaying={() => {
+                      danmakuClockRef.current.resume();
+                    }}
+                    onWaiting={() => {
+                      danmakuClockRef.current.pause();
+                    }}
+                    onPause={() => {
+                      setIsPlaying(false);
+                      danmakuClockRef.current.pause();
+                    }}
                     onLoadedMetadata={(e) => {
                       const safe = Math.min(MAX_SAFE_SPEED, Math.max(0.75, Number(speed) || 1));
                       e.currentTarget.defaultPlaybackRate = safe;
@@ -932,25 +1067,18 @@ export default function ImmersivePage({
 
               {/* 分时弹幕层 */}
               {prefs.danmakuEnabled && activeDanmaku.length > 0 && (
-                <div className="pointer-events-none absolute inset-x-0 top-12 z-10 h-36 overflow-hidden">
-                  {activeDanmaku.map((d) => (
-                    <div
-                      key={d.id}
-                      onAnimationEnd={() => {
-                        setActiveDanmaku((prev) => prev.filter((x) => x.id !== d.id));
-                      }}
-                      style={{
-                        top: `${d.row * 28}px`,
-                        opacity: prefs.danmakuOpacity ?? 0.85,
-                        fontSize: `${Math.max(12, (prefs.danmakuFontSize || 16) - 2)}px`,
-                        animationDuration: `${d.duration || 8}s`,
-                      }}
-                      className="danmaku-track-item absolute font-medium text-white"
-                    >
-                      {d.text}
-                    </div>
-                  ))}
-                </div>
+                <DanmakuLayer
+                  items={activeDanmaku}
+                  isPlaying={isPlaying}
+                  opacity={prefs.danmakuOpacity ?? 0.85}
+                  fontSize={Math.max(12, (prefs.danmakuFontSize || 16) - 2)}
+                  rowGap={14}
+                  topOffset={0}
+                  className="absolute inset-x-0 top-12 z-10 h-36"
+                  onFinish={(finishedId) => {
+                    setActiveDanmaku((prev) => prev.filter((x) => (x.key ?? x.id) !== finishedId));
+                  }}
+                />
               )}
 
               {/* 加载/错误遮罩 */}
@@ -1095,6 +1223,29 @@ export default function ImmersivePage({
                   {toast}
                 </div>
               )}
+
+              {/* 水平滑动调节进度 HUD */}
+              {seekHud && (
+                <div className="pointer-events-none absolute left-1/2 top-1/2 z-30 flex min-w-[148px] -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5 rounded-2xl border border-white/15 bg-zinc-950/88 px-4 py-3 text-white shadow-2xl backdrop-blur-md">
+                  <div className="flex items-center gap-1.5 text-xs font-medium tabular-nums">
+                    <span>{formatTime(seekHud.target)}</span>
+                    <span className="text-white/50">/</span>
+                    <span className="text-white/70">{formatTime(seekHud.duration)}</span>
+                  </div>
+                  <span className="text-[11px] font-medium tabular-nums text-primary">
+                    {seekHud.delta >= 0 ? '+' : ''}
+                    {Math.round(seekHud.delta)} 秒
+                  </span>
+                  <div className="h-1.5 w-32 overflow-hidden rounded-full bg-white/20">
+                    <div
+                      className="h-full rounded-full bg-primary"
+                      style={{
+                        width: `${seekHud.duration > 0 ? Math.min(100, (seekHud.target / seekHud.duration) * 100) : 0}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 右侧悬浮交互操作栏（手机端贴合右下角自适应限高防撞顶，桌面端独立列） */}
@@ -1170,17 +1321,89 @@ export default function ImmersivePage({
                 <span className="text-[9.5px] leading-none text-white/90 drop-shadow md:text-[10px] md:text-white/75">弹幕</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => setMuted((v) => !v)}
-                title="静音 (M)"
-                className="flex shrink-0 flex-col items-center gap-0.5 md:gap-1"
-              >
-                <span className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-sm transition-all hover:bg-black/70 md:h-11 md:w-11 md:bg-black/70">
-                  {muted ? <VolumeX className="h-4 w-4 text-amber-400 md:h-5 md:w-5" /> : <Volume2 className="h-4 w-4 md:h-5 md:w-5" />}
-                </span>
-                <span className="text-[9.5px] leading-none text-white/90 drop-shadow md:text-[10px] md:text-white/75">{muted ? '静音' : '声音'}</span>
-              </button>
+              <div ref={volumeBoxRef} data-no-swipe="true" className="relative flex shrink-0 flex-col items-center">
+                <button
+                  type="button"
+                  onClick={() => setVolumeOpen((v) => !v)}
+                  title={`点击/滚轮调节音量 (${Math.round((muted ? 0 : volume) * 100)}%)`}
+                  className="flex shrink-0 flex-col items-center gap-0.5 md:gap-1"
+                >
+                  <span className={`flex h-9 w-9 items-center justify-center rounded-full border text-white backdrop-blur-sm transition-all md:h-11 md:w-11 ${
+                    volumeOpen
+                      ? 'border-white/40 bg-white/25'
+                      : 'border-white/15 bg-black/50 hover:bg-black/70 md:bg-black/70'
+                  }`}>
+                    {muted || volume === 0 ? <VolumeX className="h-4 w-4 text-amber-400 md:h-5 md:w-5" /> : <Volume2 className="h-4 w-4 md:h-5 md:w-5" />}
+                  </span>
+                  <span className="text-[9.5px] leading-none text-white/90 drop-shadow md:text-[10px] md:text-white/75">
+                    {muted || volume === 0 ? '静音' : `${Math.round(volume * 100)}%`}
+                  </span>
+                </button>
+                {volumeOpen && (
+                  <div
+                    data-no-swipe="true"
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute bottom-full right-0 z-40 mb-2 flex w-11 flex-col items-center gap-2 rounded-xl border border-white/15 bg-zinc-900/95 px-2 py-2.5 shadow-2xl backdrop-blur-md md:bottom-auto md:right-full md:top-1/2 md:mb-0 md:mr-2 md:-translate-y-1/2"
+                  >
+                    <span className="tabular-nums text-[10px] font-medium text-white/85">
+                      {Math.round((muted ? 0 : volume) * 100)}%
+                    </span>
+                    <div
+                      role="slider"
+                      aria-label="音量调节"
+                      aria-orientation="vertical"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round((muted ? 0 : volume) * 100)}
+                      tabIndex={0}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        e.currentTarget.setPointerCapture?.(e.pointerId);
+                        volumeVerticalDraggingRef.current = true;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const val = 1 - Math.min(1, Math.max(0, (e.clientY - rect.top) / Math.max(1, rect.height)));
+                        applyVolume(val);
+                      }}
+                      onPointerMove={(e) => {
+                        if (!volumeVerticalDraggingRef.current) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const val = 1 - Math.min(1, Math.max(0, (e.clientY - rect.top) / Math.max(1, rect.height)));
+                        applyVolume(val);
+                      }}
+                      onPointerUp={() => {
+                        volumeVerticalDraggingRef.current = false;
+                      }}
+                      onPointerCancel={() => {
+                        volumeVerticalDraggingRef.current = false;
+                      }}
+                      className="relative flex h-24 w-6 cursor-pointer touch-none justify-center py-0.5"
+                    >
+                      <div className="relative h-full w-1.5 rounded-full bg-white/20">
+                        <div
+                          className="absolute inset-x-0 bottom-0 rounded-full bg-primary"
+                          style={{ height: `${Math.round((muted ? 0 : volume) * 100)}%` }}
+                        >
+                          <span className="absolute left-1/2 top-0 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow" />
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (muted || volume === 0) {
+                          applyVolume(lastVolumeRef.current > 0 ? lastVolumeRef.current : 0.8, { toast: true });
+                        } else {
+                          applyVolume(0, { toast: true });
+                        }
+                      }}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-white/10 text-white/85 hover:bg-white/20"
+                      title={muted || volume === 0 ? '恢复声音' : '静音'}
+                    >
+                      {muted || volume === 0 ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
+                    </button>
+                  </div>
+                )}
+              </div>
 
               <button
                 type="button"
@@ -1325,6 +1548,7 @@ export default function ImmersivePage({
             <div className="flex justify-between"><span>播放 / 暂停</span><kbd className="rounded bg-white/15 px-1.5">Space</kbd></div>
             <div className="flex justify-between"><span>快退 / 快进 5 秒</span><kbd className="rounded bg-white/15 px-1.5">← / →</kbd></div>
             <div className="flex justify-between"><span>静音开关</span><kbd className="rounded bg-white/15 px-1.5">M</kbd></div>
+            <div className="flex justify-between"><span>音量调节</span><kbd className="rounded bg-white/15 px-1.5">点击/悬停滚轮</kbd></div>
             <div className="flex justify-between"><span>倍速调节</span><kbd className="rounded bg-white/15 px-1.5">Z / X</kbd></div>
             <div className="flex justify-between"><span>弹幕开关</span><kbd className="rounded bg-white/15 px-1.5">D</kbd></div>
             <div className="flex justify-between"><span>选集 / 评论</span><kbd className="rounded bg-white/15 px-1.5">E / C</kbd></div>

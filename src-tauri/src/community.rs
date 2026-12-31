@@ -215,9 +215,8 @@ fn comment_x_gorgon(raw_query: &str, stamp: u64, nonce: &[u8; 11]) -> String {
         let idx = (sbox[i] as usize + sbox[j] as usize) & 0xff;
         seed[offset] ^= sbox[idx];
     }
-    let orig = seed;
     for i in 0..20 {
-        let v = orig[i].rotate_left(4) ^ orig[(i + 1) % 20];
+        let v = seed[i].rotate_left(4) ^ seed[(i + 1) % 20];
         seed[i] = v.reverse_bits() ^ 0xeb;
     }
     let mut out = Vec::with_capacity(26);
@@ -416,6 +415,37 @@ fn clean_text(raw: &str) -> String {
 
 fn is_digits(s: &str) -> bool {
     s.len() >= 6 && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn normalize_color(value: Option<&Value>) -> String {
+    let Some(val) = value else {
+        return "#FFFFFF".to_string();
+    };
+    if let Some(n) = val.as_i64() {
+        if n >= 0 {
+            return format!("#{:06X}", (n as u64) & 0xff_ff_ff);
+        }
+    }
+    if let Some(n) = val.as_u64() {
+        return format!("#{:06X}", n & 0xff_ff_ff);
+    }
+    if let Some(raw) = val.as_str() {
+        let t = raw.trim();
+        if t.len() == 7 && t.starts_with('#') && t[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+            return t.to_uppercase();
+        }
+        if t.len() == 4 && t.starts_with('#') && t[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+            let mut out = String::with_capacity(7);
+            out.push('#');
+            for b in t[1..].bytes() {
+                let c = (b as char).to_ascii_uppercase();
+                out.push(c);
+                out.push(c);
+            }
+            return out;
+        }
+    }
+    "#FFFFFF".to_string()
 }
 
 async fn post_comment_api(
@@ -624,7 +654,11 @@ pub async fn fetch_danmaku(series_id: &str, vid: &str) -> DanmakuResponse {
 
     let mut items = Vec::new();
     let mut source = "empty";
-    match post_comment_api(vid, 601, 1000, body).await {
+    let res = match post_comment_api(vid, 601, 1000, body.clone()).await {
+        Ok(payload) => Ok(payload),
+        Err(_) => post_comment_api(vid, 601, 1000, body).await,
+    };
+    match res {
         Ok(payload) => {
             if let Some(rows) = payload.pointer("/data/data_list").and_then(|v| v.as_array()) {
                 for row in rows {
@@ -669,11 +703,18 @@ pub async fn fetch_danmaku(series_id: &str, vid: &str) -> DanmakuResponse {
                         .get("comment_id")
                         .map(|v| v.to_string().trim_matches('"').to_string())
                         .unwrap_or_else(|| format!("{}-{}", items.len(), ms as u64));
+                    let color = normalize_color(
+                        common
+                            .pointer("/content/color")
+                            .or_else(|| common.get("color"))
+                            .or_else(|| comment.pointer("/expand/color"))
+                            .or_else(|| comment.get("color")),
+                    );
                     items.push(DanmakuItem {
                         id,
                         text,
                         time: sec,
-                        color: "#FFFFFF".to_string(),
+                        color,
                     });
                 }
             }
@@ -693,5 +734,38 @@ pub async fn fetch_danmaku(series_id: &str, vid: &str) -> DanmakuResponse {
         vid: vid.to_string(),
         items,
         source: source.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_comment_signature_vectors() {
+        let q = build_query(1735689600123, "7123456789012345678", "7123456789012345679");
+        let nonce: [u8; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        assert_eq!(
+            comment_x_gorgon(&q, 1735689600, &nonce),
+            "840440e200004c72c7a7ff447dece3898d8546b77f24f4a3f97c"
+        );
+        assert_eq!(
+            comment_ladon("8662", 1735689600, &nonce[2..6]),
+            "AwQFBgxgKZfgXejHc7UIjRdEOxZnfrwAzFAlv0Cqi9J16ndL"
+        );
+        assert_eq!(
+            comment_argus(&q, 1735689600, &nonce),
+            "PMxPj+JImxTKEfQuAsVmWpqWtq9DE6AaiOm5cucl0DgAAsnib9rakn760KJFfpL8fixOkqRDoNkx6Z2vthzJcoeEQe05RGtAf7jypOWX8HxcWiERIRBOWsbhP01G3BNdotWbYOJbz/vqW5LFGKM7WRhcsu7Pb7HqoUwCsf+3QRE2DRKaCwd2UEgBPSVOMT5y0UgJBMCZI3plVyrtNeghSmQF"
+        );
+    }
+
+    #[test]
+    fn test_normalize_color() {
+        assert_eq!(normalize_color(Some(&json!("#ff00aa"))), "#FF00AA");
+        assert_eq!(normalize_color(Some(&json!("#0f8"))), "#00FF88");
+        assert_eq!(normalize_color(Some(&json!(0x38bdf8))), "#38BDF8");
+        assert_eq!(normalize_color(Some(&json!("invalid"))), "#FFFFFF");
+        assert_eq!(normalize_color(None), "#FFFFFF");
     }
 }

@@ -2308,108 +2308,140 @@ pub async fn fetch_series_seasons(series_id: &str, series_title: &str) -> Result
         return Ok(Vec::new());
     }
     if let Ok(identity) = get_device_identity().await {
-        let profile = identity.profile;
-        let ua = build_app_ua(&profile, "74532", true);
-        let ticket = now_ms();
-        let ts = ticket / 1000;
-        let query = python_url_encode(&[
-            ("aid", "8662".into()),
-            ("app_name", "novelread".into()),
-            ("version_code", "74532".into()),
-            ("version_name", "7.4.5.32".into()),
-            ("channel", "update_64".into()),
-            ("device_platform", "android".into()),
-            ("device_type", profile.device_model.into()),
-            ("device_brand", profile.device_brand.into()),
-            ("os_version", profile.os_version.into()),
-            ("os_api", profile.os_api.to_string()),
-            ("series_id", sid.to_string()),
-            ("iid", identity.iid.clone()),
-            ("cdid", identity.cdid.clone()),
-            ("device_id", identity.device_id.clone()),
-            ("ts", ts.to_string()),
-            ("_rticket", ticket.to_string()),
-        ]);
-        if let Ok(argus) = sign_argus(&query, "", ts, 8662, &identity.device_id, &identity.iid) {
-            let ladon = sign_ladon(ts, 8662);
-            let url = format!("https://{}/reading/bookapi/plan/?{query}", DETAIL_HOSTS[0]);
-            if let Ok(resp) = playback_client()
-                .get(&url)
-                .header("User-Agent", &ua)
-                .header("x-ss-req-ticket", ticket.to_string())
-                .header("sdk-version", "2")
-                .header("x-xs-from-web", "0")
-                .header("x-ss-dp", "8662")
-                .header("x-khronos", ts.to_string())
-                .header("x-ladon", ladon)
-                .header("x-argus", argus)
-                .send()
-                .await
-            {
-                if let Ok(txt) = resp.text().await {
-                    if let Ok(parsed) = serde_json::from_str::<Value>(&preserve_large_ids(&txt)) {
-                        let mut seasons = Vec::new();
-                        if let Some(arr) = parsed.get("data").and_then(|v| v.as_array()) {
-                            for blk in arr {
-                                if blk.get("show_type").and_then(|v| v.as_i64()) != Some(547) {
+        let plan_params = vec![("series_id", sid.to_string())];
+        let plan_text: Option<String> = if let Ok(signed_v5) = crate::app_search::signed_v5_read_request(
+            "api5-normal-lq.fqnovel.com",
+            "/reading/bookapi/plan/",
+            &plan_params,
+            &identity,
+        ) {
+            let mut req = playback_client().get(&signed_v5.url);
+            for (k, v) in &signed_v5.headers {
+                req = req.header(k.as_str(), v.as_str());
+            }
+            match req.send().await {
+                Ok(r) => r.text().await.ok(),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let txt_opt = if plan_text.is_some() {
+            plan_text
+        } else {
+            let profile = identity.profile;
+            let ua = build_app_ua(&profile, "74532", true);
+            let ticket = now_ms();
+            let ts = ticket / 1000;
+            let query = python_url_encode(&[
+                ("aid", "8662".into()),
+                ("app_name", "novelread".into()),
+                ("version_code", "74532".into()),
+                ("version_name", "7.4.5.32".into()),
+                ("channel", "update_64".into()),
+                ("device_platform", "android".into()),
+                ("device_type", profile.device_model.into()),
+                ("device_brand", profile.device_brand.into()),
+                ("os_version", profile.os_version.into()),
+                ("os_api", profile.os_api.to_string()),
+                ("series_id", sid.to_string()),
+                ("iid", identity.iid.clone()),
+                ("cdid", identity.cdid.clone()),
+                ("device_id", identity.device_id.clone()),
+                ("ts", ts.to_string()),
+                ("_rticket", ticket.to_string()),
+            ]);
+            if let Ok(argus) = sign_argus(&query, "", ts, 8662, &identity.device_id, &identity.iid) {
+                let ladon = sign_ladon(ts, 8662);
+                let url = format!("https://{}/reading/bookapi/plan/?{query}", DETAIL_HOSTS[0]);
+                match playback_client()
+                    .get(&url)
+                    .header("User-Agent", &ua)
+                    .header("x-ss-req-ticket", ticket.to_string())
+                    .header("sdk-version", "2")
+                    .header("x-xs-from-web", "0")
+                    .header("x-ss-dp", "8662")
+                    .header("x-khronos", ts.to_string())
+                    .header("x-ladon", ladon)
+                    .header("x-argus", argus)
+                    .header("x-tt-store-region", "cn")
+                    .header("x-tt-store-region-src", "did")
+                    .send()
+                    .await
+                {
+                    Ok(resp) => resp.text().await.ok(),
+                    Err(_) => None,
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(txt) = txt_opt {
+            if let Ok(parsed) = serde_json::from_str::<Value>(&preserve_large_ids(&txt)) {
+                let mut seasons = Vec::new();
+                if let Some(arr) = parsed.get("data").and_then(|v| v.as_array()) {
+                    for blk in arr {
+                        if blk.get("show_type").and_then(|v| v.as_i64()) != Some(547) {
+                            continue;
+                        }
+                        if let Some(vlist) = blk.get("video_data").and_then(|v| v.as_array()) {
+                            for item in vlist {
+                                let id = item
+                                    .get("series_id")
+                                    .map(|v| match v {
+                                        Value::String(s) => s.clone(),
+                                        Value::Number(n) => n.to_string(),
+                                        _ => String::new(),
+                                    })
+                                    .unwrap_or_default();
+                                if id.is_empty() || id == "0" {
                                     continue;
                                 }
-                                if let Some(vlist) = blk.get("video_data").and_then(|v| v.as_array()) {
-                                    for item in vlist {
-                                        let id = item
-                                            .get("series_id")
-                                            .map(|v| match v {
-                                                Value::String(s) => s.clone(),
-                                                Value::Number(n) => n.to_string(),
-                                                _ => String::new(),
-                                            })
-                                            .unwrap_or_default();
-                                        if id.is_empty() || id == "0" {
-                                            continue;
-                                        }
-                                        let t = item
-                                            .get("title")
-                                            .or_else(|| item.get("series_title"))
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("")
-                                            .trim()
-                                            .to_string();
-                                        let ep_cnt = item
-                                            .get("episode_cnt")
-                                            .and_then(|v| v.as_u64())
-                                            .unwrap_or(0) as u32;
-                                        let s_idx = item
-                                            .get("season_index")
-                                            .and_then(|v| v.as_u64())
-                                            .filter(|&n| n > 0)
-                                            .map(|n| n as u32)
-                                            .unwrap_or_else(|| parse_season_num(&t));
-                                        let cover = item
-                                            .get("series_cover")
-                                            .or_else(|| item.get("cover"))
-                                            .and_then(|v| v.as_str())
-                                            .map(crate::account::clean_cover)
-                                            .unwrap_or_default();
-                                        seasons.push(SeasonItem {
-                                            current: id == sid,
-                                            upcoming: ep_cnt == 0,
-                                            label: if s_idx > 0 { format!("第 {s_idx} 季") } else { t.clone() },
-                                            series_id: id,
-                                            series_title: t,
-                                            season_index: s_idx,
-                                            episode_count: ep_cnt,
-                                            cover,
-                                        });
-                                    }
-                                }
+                                let t = item
+                                    .get("title")
+                                    .or_else(|| item.get("series_title"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_string();
+                                let ep_cnt = item
+                                    .get("episode_cnt")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0) as u32;
+                                let ct = item
+                                    .get("content_type")
+                                    .and_then(|v| v.as_i64())
+                                    .unwrap_or(1004);
+                                let s_idx = item
+                                    .get("season_index")
+                                    .and_then(|v| v.as_u64())
+                                    .filter(|&n| n > 0)
+                                    .map(|n| n as u32)
+                                    .unwrap_or_else(|| parse_season_num(&t));
+                                let cover = item
+                                    .get("series_cover")
+                                    .or_else(|| item.get("cover"))
+                                    .and_then(|v| v.as_str())
+                                    .map(crate::account::clean_cover)
+                                    .unwrap_or_default();
+                                seasons.push(SeasonItem {
+                                    current: id == sid,
+                                    upcoming: ep_cnt == 0 || ct == 1007,
+                                    label: if s_idx > 0 { format!("第 {s_idx} 季") } else { t.clone() },
+                                    series_id: id,
+                                    series_title: t,
+                                    season_index: s_idx,
+                                    episode_count: ep_cnt,
+                                    cover,
+                                });
                             }
                         }
-                        if seasons.len() > 1 {
-                            finalize_season_labels(&mut seasons, false);
-                            if seasons.len() > 1 {
-                                return Ok(seasons);
-                            }
-                        }
+                    }
+                }
+                if seasons.len() > 1 {
+                    finalize_season_labels(&mut seasons, false);
+                    if seasons.len() > 1 {
+                        return Ok(seasons);
                     }
                 }
             }
@@ -2623,23 +2655,417 @@ fn format_date_yyyymmdd(epoch_secs: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// 获取上新日历（近 7 天日期与按真人剧 / 漫剧筛选的剧集列表）。
+#[derive(Clone)]
+struct CachedCalendarDay {
+    fetched_at: std::time::Instant,
+    dates: Vec<String>,
+    default_date: String,
+    items: Vec<NewReleaseItem>,
+}
+
+fn calendar_cache() -> &'static tokio::sync::Mutex<std::collections::HashMap<String, CachedCalendarDay>> {
+    static CACHE: OnceLock<tokio::sync::Mutex<std::collections::HashMap<String, CachedCalendarDay>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn normalize_compact_date(raw: &str) -> Option<String> {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() == 8 {
+        Some(format!("{}-{}-{}", &digits[0..4], &digits[4..6], &digits[6..8]))
+    } else {
+        None
+    }
+}
+
+fn classify_calendar_kind(title: &str, tags: &[String]) -> String {
+    let lower = format!("{} {}", title, tags.join(" ")).to_lowercase();
+    if lower.contains("ai剧") || lower.contains("ai漫") || lower.contains("ai短剧") {
+        "ai".to_string()
+    } else if lower.contains("漫剧")
+        || lower.contains("动态漫")
+        || lower.contains("动漫")
+        || lower.contains("动画")
+    {
+        "comic".to_string()
+    } else {
+        "real".to_string()
+    }
+}
+
+fn parse_subscribe_calendar_item(entry: &Value, fallback_date: &str) -> Option<NewReleaseItem> {
+    let sub = entry.get("subscribe_data").filter(|v| v.is_object());
+    let detail = sub
+        .and_then(|s| s.get("video_detail"))
+        .filter(|v| v.is_object());
+    let read_id = |v: Option<&Value>| -> String {
+        match v {
+            Some(Value::String(s)) => s.trim().to_string(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        }
+    };
+    let sid = [
+        read_id(sub.and_then(|s| s.get("series_id_str"))),
+        read_id(sub.and_then(|s| s.get("series_id"))),
+        read_id(detail.and_then(|d| d.get("series_id"))),
+        read_id(entry.get("item_id_str")),
+        read_id(entry.get("item_id")),
+        read_id(entry.get("recommend_group_id")),
+    ]
+    .into_iter()
+    .find(|s| s.len() >= 6 && s.len() <= 30 && s.chars().all(|c| c.is_ascii_digit()) && s != "0")?;
+
+    let title = sub
+        .and_then(|s| s.get("title"))
+        .or_else(|| detail.and_then(|d| d.get("series_title")))
+        .or_else(|| entry.get("name"))
+        .or_else(|| entry.get("title"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
+
+    let cover = sub
+        .and_then(|s| s.get("cover"))
+        .or_else(|| detail.and_then(|d| d.get("series_cover")))
+        .or_else(|| entry.get("cover"))
+        .and_then(|v| v.as_str())
+        .map(crate::account::clean_cover)
+        .unwrap_or_default();
+
+    let ep_count = sub
+        .and_then(|s| s.get("episode_cnt"))
+        .or_else(|| detail.and_then(|d| d.get("episode_cnt")))
+        .or_else(|| entry.get("episode_cnt"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
+
+    let online = entry
+        .get("is_online")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(ep_count > 0);
+
+    let mut tags: Vec<String> = Vec::new();
+    let mut push_tag = |raw: &str| {
+        let t = raw.trim();
+        if t.is_empty() || t == "新剧" || t == "今日上新" || tags.len() >= 4 {
+            return;
+        }
+        if t.ends_with("热度") || t.ends_with("人预约") || t.ends_with("播放") {
+            return;
+        }
+        if !tags.iter().any(|x| x == t) {
+            tags.push(t.to_string());
+        }
+    };
+    if let Some(cats) = entry.get("categories").and_then(|v| v.as_array()) {
+        for c in cats {
+            if let Some(s) = c.as_str() {
+                push_tag(s);
+            }
+        }
+    }
+    if let Some(subs) = entry.get("sub_title_list").and_then(|v| v.as_array()) {
+        for item in subs {
+            if let Some(s) = item
+                .as_str()
+                .or_else(|| item.get("content").and_then(|v| v.as_str()))
+                .or_else(|| item.get("text").and_then(|v| v.as_str()))
+            {
+                push_tag(s);
+            }
+        }
+    }
+
+    let mut heat = String::new();
+    let mut expected_text = entry
+        .get("sub_info")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if let Some(rec) = entry.get("expected_rec_text").and_then(|v| v.as_str()) {
+        let r = rec.trim();
+        if !r.is_empty() {
+            if r.contains("热度") || r.contains("期待") || r.contains("人预约") {
+                heat = r.to_string();
+            } else if expected_text.is_empty() {
+                expected_text = r.to_string();
+            }
+        }
+    }
+    if heat.is_empty() {
+        if let Some(rt) = sub.and_then(|s| s.get("rec_text")).and_then(|v| v.as_str()) {
+            let r = rt.trim();
+            if r.contains("热度") || r.contains("推荐") || r.contains("播放") {
+                heat = r.to_string();
+            }
+        }
+    }
+
+    let kind = classify_calendar_kind(&title, &tags);
+    let label_prefix = match kind.as_str() {
+        "ai" => "AI 剧",
+        "comic" => "漫剧",
+        _ => "真人剧",
+    };
+    let episode_label = if ep_count > 0 {
+        format!("全{ep_count}集")
+    } else if !expected_text.is_empty() {
+        expected_text.clone()
+    } else {
+        format!("{label_prefix} · 待上线")
+    };
+    if expected_text.is_empty() {
+        expected_text = if online {
+            format!("{fallback_date} 已上线")
+        } else {
+            format!("预计 {fallback_date} 上线")
+        };
+    }
+
+    Some(NewReleaseItem {
+        series_id: sid,
+        series_title: title,
+        cover,
+        episode_count: ep_count,
+        episode_label,
+        tags,
+        heat,
+        kind,
+        online,
+        expected_text,
+        release_date: fallback_date.to_string(),
+        source: Some("hongguo".to_string()),
+    })
+}
+
+async fn fetch_official_subscribe_calendar(
+    target_date: &str,
+) -> Result<(Vec<String>, String, Vec<NewReleaseItem>), String> {
+    let identity = get_device_identity().await?;
+    let compact_date: String = target_date.chars().filter(|c| c.is_ascii_digit()).collect();
+    let mut dates: Vec<String> = Vec::new();
+    let mut default_date = target_date.to_string();
+    let mut items: Vec<NewReleaseItem> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    let mut offset: u64 = 0;
+    let mut sub_offset: Option<u64> = None;
+    let mut session_id = String::new();
+
+    // 单日最多连续翻页 5 页（覆盖未来/历史完整排期，防止上游仅返回首屏 24 条）
+    for page_idx in 0..5usize {
+        let mut params: Vec<(&str, String)> = vec![
+            ("tab_type", "5".into()),
+            ("tab_style", "2".into()),
+            ("active_panel", "6".into()),
+            ("gender_type", "2".into()),
+            ("need_calendar_schema", "true".into()),
+            ("offset", offset.to_string()),
+            ("session_id", session_id.clone()),
+        ];
+        // 首页必须省略 subscribe_offset（传 0 会跳过当日已上线剧集），仅在后续页透传服务端游标
+        if let Some(so) = sub_offset {
+            params.push(("subscribe_offset", so.to_string()));
+        }
+        if compact_date.len() == 8 {
+            params.push(("target_date", compact_date.clone()));
+        }
+
+        let signed = crate::app_search::signed_v5_read_request(
+            "api5-normal-lq.fqnovel.com",
+            "/reading/user/subscribe/list/v1/",
+            &params,
+            &identity,
+        )?;
+        let mut req = playback_client().get(&signed.url);
+        for (k, v) in &signed.headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("上新日历请求失败: {e}"))?;
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| format!("读取上新日历响应失败: {e}"))?;
+        let payload: Value = serde_json::from_str(&preserve_large_ids(&text))
+            .map_err(|e| format!("解析上新日历失败: {e}"))?;
+        if payload.get("code").and_then(|v| v.as_i64()).unwrap_or(0) != 0 {
+            if page_idx == 0 {
+                return Err("官方上新日历返回业务错误".to_string());
+            }
+            break;
+        }
+        let Some(data) = payload.get("data").filter(|v| v.is_object()) else {
+            break;
+        };
+
+        if dates.is_empty() {
+            if let Some(schema) = data.get("calendar_schema") {
+                if let Some(dlist) = schema.get("date_list").and_then(|v| v.as_array()) {
+                    let mut uniq: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+                    for d in dlist {
+                        if let Some(s) = d.as_str().and_then(normalize_compact_date) {
+                            uniq.insert(s);
+                        }
+                    }
+                    dates = uniq.into_iter().collect();
+                }
+                if default_date.is_empty() {
+                    if let Some(dd) = schema
+                        .get("current_date")
+                        .or_else(|| schema.get("default_date"))
+                        .and_then(|v| v.as_str())
+                        .and_then(normalize_compact_date)
+                    {
+                        default_date = dd;
+                    }
+                }
+            }
+        }
+        let fallback_d = if !default_date.is_empty() {
+            default_date.clone()
+        } else {
+            format_date_yyyymmdd(now_ms() / 1000)
+        };
+
+        if let Some(raw_items) = data.get("subscribe_items").and_then(|v| v.as_array()) {
+            for entry in raw_items {
+                if let Some(item) = parse_subscribe_calendar_item(entry, &fallback_d) {
+                    if seen.insert(item.series_id.clone()) {
+                        items.push(item);
+                    }
+                }
+            }
+        }
+
+        if let Some(sid_str) = data.get("session_id").and_then(|v| v.as_str()) {
+            if !sid_str.is_empty() {
+                session_id = sid_str.to_string();
+            }
+        }
+        let next_offset = data
+            .get("next_offset")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let loc = data.get("calendar_loc_info");
+        let next_sub = loc
+            .and_then(|l| l.get("subscribe_offset"))
+            .and_then(|v| v.as_u64());
+        let down_more = loc
+            .and_then(|l| l.get("down_has_more"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let has_more = data.get("has_more").and_then(|v| v.as_bool()).unwrap_or(false) || down_more;
+        let advances = next_offset > offset
+            || next_sub.map(|ns| sub_offset.map(|s| ns > s).unwrap_or(true)).unwrap_or(false);
+        if !has_more || !advances {
+            break;
+        }
+        offset = next_offset;
+        sub_offset = next_sub;
+    }
+
+    if dates.is_empty() && items.is_empty() {
+        return Err("官方上新日历未返回排期".to_string());
+    }
+    Ok((dates, default_date, items))
+}
+
+/// 获取上新日历（优先走 V5 74532 官方 15 天排期与预约日历，失败平滑回退网页分页）。
 pub async fn fetch_new_releases(date: &str, kind: &str) -> Result<NewReleaseResponse, String> {
+    let today = format_date_yyyymmdd(now_ms() / 1000);
+    let req_date = date.trim().to_string();
+    let active_kind = match kind.trim().to_lowercase().as_str() {
+        "real" => "real",
+        "comic" => "comic",
+        "ai" => "ai",
+        _ => "all",
+    };
+
+    let filter_by_kind = |list: &[NewReleaseItem]| -> Vec<NewReleaseItem> {
+        match active_kind {
+            "real" => list.iter().filter(|x| x.kind == "real").cloned().collect(),
+            "comic" => list
+                .iter()
+                .filter(|x| x.kind == "comic" || x.kind == "ai")
+                .cloned()
+                .collect(),
+            "ai" => list.iter().filter(|x| x.kind == "ai").cloned().collect(),
+            _ => list.to_vec(),
+        }
+    };
+
+    let cache_key = if req_date.is_empty() {
+        today.clone()
+    } else {
+        req_date.clone()
+    };
+    {
+        let cache = calendar_cache().lock().await;
+        if let Some(hit) = cache.get(&cache_key) {
+            if hit.fetched_at.elapsed() < std::time::Duration::from_secs(120) {
+                return Ok(NewReleaseResponse {
+                    success: true,
+                    date: hit.default_date.clone(),
+                    kind: active_kind.to_string(),
+                    dates: hit.dates.clone(),
+                    items: filter_by_kind(&hit.items),
+                });
+            }
+        }
+    }
+
+    if let Ok((dates, resolved_date, all_items)) = fetch_official_subscribe_calendar(&req_date).await {
+        let final_date = if !req_date.is_empty() {
+            req_date.clone()
+        } else if !resolved_date.is_empty() {
+            resolved_date
+        } else {
+            today.clone()
+        };
+        let final_dates = if dates.is_empty() {
+            vec![final_date.clone()]
+        } else {
+            dates
+        };
+        {
+            let mut cache = calendar_cache().lock().await;
+            if cache.len() >= 24 {
+                cache.clear();
+            }
+            cache.insert(
+                cache_key,
+                CachedCalendarDay {
+                    fetched_at: std::time::Instant::now(),
+                    dates: final_dates.clone(),
+                    default_date: final_date.clone(),
+                    items: all_items.clone(),
+                },
+            );
+        }
+        return Ok(NewReleaseResponse {
+            success: true,
+            date: final_date,
+            kind: active_kind.to_string(),
+            dates: final_dates,
+            items: filter_by_kind(&all_items),
+        });
+    }
+
+    // 回退方案：官方日历暂不可用时平滑回退网页近 7 天新剧列表
     let now_secs = now_ms() / 1000;
     let dates: Vec<String> = (0..7u64)
         .map(|offset| format_date_yyyymmdd(now_secs.saturating_sub(offset * 86_400)))
         .collect();
-    let active_date = if date.trim().is_empty() {
+    let active_date = if req_date.is_empty() {
         dates[0].clone()
     } else {
-        date.trim().to_string()
+        req_date
     };
-    let active_kind = match kind.trim().to_lowercase().as_str() {
-        "real" => "real",
-        "comic" => "comic",
-        _ => "all",
-    };
-
     let day_offset = dates.iter().position(|d| d == &active_date).unwrap_or(0) as u32;
     let pg = day_offset + 1;
 
@@ -2651,11 +3077,14 @@ pub async fn fetch_new_releases(date: &str, kind: &str) -> Result<NewReleaseResp
 
     let mut items = Vec::new();
     let mut push_group = |res: Result<crate::hongguo::BrowseResponse, String>, k: &str, label: &str| {
-        if active_kind != "all" && active_kind != k {
+        if active_kind != "all"
+            && active_kind != k
+            && !(active_kind == "comic" && k == "ai")
+        {
             return;
         }
         if let Ok(b) = res {
-            for d in b.results.into_iter().take(18) {
+            for d in b.results.into_iter().take(24) {
                 items.push(NewReleaseItem {
                     series_id: d.series_id,
                     series_title: d.series_title,
@@ -2684,9 +3113,7 @@ pub async fn fetch_new_releases(date: &str, kind: &str) -> Result<NewReleaseResp
 
     push_group(real_res, "real", "真人剧");
     push_group(comic_res, "comic", "漫剧");
-    if active_kind == "all" || active_kind == "comic" {
-        push_group(ai_res, "ai", "AI 剧");
-    }
+    push_group(ai_res, "ai", "AI 剧");
 
     Ok(NewReleaseResponse {
         success: true,
@@ -2841,6 +3268,35 @@ mod tests {
         finalize_season_labels(&mut s4, true);
         let labels4: Vec<&str> = s4.iter().map(|s| s.label.as_str()).collect();
         assert_eq!(labels4, vec!["第 1 季", "第 2 季", "第 3 季"]);
+    }
+
+    #[test]
+    fn test_subscribe_calendar_parser() {
+        assert_eq!(normalize_compact_date("20270101").as_deref(), Some("2027-01-01"));
+        assert_eq!(normalize_compact_date("2027-01-02").as_deref(), Some("2027-01-02"));
+        assert_eq!(normalize_compact_date("invalid"), None);
+
+        let entry = json!({
+            "item_id_str": "7722071472956509246",
+            "is_online": false,
+            "categories": ["玄幻", "漫剧"],
+            "expected_rec_text": "12.3万人预约",
+            "sub_info": "预计 1 月 2 日上线",
+            "subscribe_data": {
+                "series_id_str": "7722071472956509246",
+                "title": "测试预告漫剧第四季",
+                "episode_cnt": 0,
+                "cover": "https://p3-reading-sign.fqnovelpic.com/novel-pic/abc~tplv-test:600:0.heic"
+            }
+        });
+        let item = parse_subscribe_calendar_item(&entry, "2027-01-02").expect("calendar item");
+        assert_eq!(item.series_id, "7722071472956509246");
+        assert_eq!(item.series_title, "测试预告漫剧第四季");
+        assert_eq!(item.kind, "comic");
+        assert!(!item.online);
+        assert_eq!(item.heat, "12.3万人预约");
+        assert_eq!(item.expected_text, "预计 1 月 2 日上线");
+        assert!(item.cover.ends_with(".webp"));
     }
 
     #[test]

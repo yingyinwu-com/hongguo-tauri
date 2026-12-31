@@ -90,6 +90,53 @@ export function searchDramas(keyword, page = 1, cursor = null, source = 'hongguo
   });
 }
 
+export function searchSuggest(keyword) {
+  const kw = String(keyword || '').trim();
+  if (!kw) return Promise.resolve({ success: true, items: [] });
+  if (isTauri()) return tauriInvoke('search_suggest', { keyword: kw }, 6000);
+  return Promise.resolve({ success: true, items: [] });
+}
+
+export function prewarmDeviceIdentity() {
+  if (isTauri()) return tauriInvoke('prewarm_device_identity', {}, 8000).catch(() => false);
+  return Promise.resolve(false);
+}
+
+export function sendDanmaku({ seriesId, vid, timeSec = 0, text, color = '#FFFFFF' }) {
+  if (isTauri()) {
+    return tauriInvoke(
+      'send_danmaku',
+      { seriesId, vid, timeSec: Number(timeSec) || 0, text, color },
+      12000
+    );
+  }
+  return Promise.reject(new Error('发送弹幕请在客户端中使用'));
+}
+
+export function postComment({ seriesId, vid, text, replyToCommentId = '', replyToReplyId = '' }) {
+  if (isTauri()) {
+    return tauriInvoke(
+      'post_comment',
+      {
+        seriesId,
+        vid,
+        text,
+        replyToCommentId: replyToCommentId || null,
+        replyToReplyId: replyToReplyId || null,
+      },
+      12000
+    );
+  }
+  return Promise.reject(new Error('发表评论请在客户端中使用'));
+}
+
+export function likeComment({ commentId, like = true }) {
+  if (isTauri()) {
+    return tauriInvoke('like_comment', { commentId, like: Boolean(like) }, 10000);
+  }
+  return Promise.reject(new Error('点赞评论请在客户端中使用'));
+}
+
 /** 多源并发搜索：单源失败不影响其他源结果返回 */
 export async function searchAllSources(keyword) {
   const jobs = SOURCES.map(async (src) => {
