@@ -66,7 +66,7 @@
 
 ## 下载使用
 
-前往本仓库 **[Releases 发布页](https://github.com/yingyinwu-com/hongguo-tauri/releases/latest)** 获取最新版本（当前 `v1.0.9`）：
+前往本仓库 **[Releases 发布页](https://github.com/yingyinwu-com/hongguo-tauri/releases/latest)** 获取最新版本（当前 `v1.1.1`）：
 
 - **Windows**：
   - `hongguo_<版本>_win-x64.exe`：精简绿色便携版（免安装，约 5.8 MB，支持应用内热更新）。
@@ -78,7 +78,14 @@
 - **Android (ARM64 / ARMv7)**：手机 / 平板 / 新 TV 下载 `hongguo_<版本>_android-arm64.apk`；老旧电视盒子 / 32 位旧手机下载 `hongguo_<版本>_android-arm32.apk`。
 - **iOS (ARM64)**：下载 `hongguo_<版本>_ios-unsigned.ipa`（无签名 IPA，需使用巨魔或自签工具安装）。
 
-## 最近更新（v1.0.9）
+## 最近更新（v1.1.1）
+
+- **修复多季剧漏识别与搜索折叠**：红果 App 搜索接口会折叠同系列其他季至 `lynx_data`，本次补全全量提取与去重，并加固 `core_title` / `parse_cn_num` / `fetch_series_seasons` 兜底匹配（支持分句二次检索与当前季补回）。
+- **卡片季数角标**：桌面/手机端海报卡片左上角自动显示 `第 X 季` 磨砂角标，剧名支持悬停查看全称。
+- **搜索页默认聚焦输入框**：从侧边栏、顶栏搜索按钮或右键菜单进入搜索页时自动激活输入框。
+- **CI 构建适配**：更新 macOS runner 标签为 `macos-14` / `macos-15`。
+
+## 历史更新（v1.0.9）
 
 - **修复 1080P 获取与画质切换无效**：重写清晰度选流与 `fallback_api` 升级逻辑，`auto` 清晰度第一优先、手动切档精确命中（`1080P` / `720P` / `540P` / `360P`）；解密缓存按画质与编码独立命名；修复预取未传画质参数。
 - **修复播放页多季全都显示「第 1 季」**：增强季号解析（支持末尾数字、第X部/期/篇、之X、罗马数字等），过滤同季号翻拍剧并区分重复标签。

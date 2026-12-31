@@ -106,6 +106,7 @@ export default function App() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [syncVersion, setSyncVersion] = useState(0);
   const [browseRefreshSignal, setBrowseRefreshSignal] = useState(0);
+  const [searchFocusSignal, setSearchFocusSignal] = useState(0);
   const [immersiveFeed, setImmersiveFeed] = useState(null);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [globalMenu, setGlobalMenu] = useState(null);
@@ -190,6 +191,11 @@ export default function App() {
     setActiveTab('immersive');
   }, []);
 
+  const openSearchTab = useCallback(() => {
+    setActiveTab('search');
+    setSearchFocusSignal((v) => v + 1);
+  }, []);
+
   return (
     <div className="ambient-bg fixed inset-0 flex h-[100dvh] w-full overflow-hidden bg-background text-foreground">
       {/* 现代毛玻璃侧边导航 */}
@@ -252,7 +258,7 @@ export default function App() {
                   return (
                     <button
                       key={id}
-                      onClick={() => setActiveTab(id)}
+                      onClick={() => (id === 'search' ? openSearchTab() : setActiveTab(id))}
                       title={sidebarCollapsed ? label : undefined}
                       className={`group relative flex items-center rounded-lg py-2 text-[13px] transition-all duration-150 ${
                         sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
@@ -374,7 +380,7 @@ export default function App() {
             )}
             {activeTab !== 'search' && (
               <button
-                onClick={() => setActiveTab('search')}
+                onClick={openSearchTab}
                 aria-label="搜索短剧"
                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border/80 bg-card/70 text-xs text-muted-foreground transition-all hover:border-primary/40 hover:bg-card hover:text-foreground sm:w-52 sm:justify-between sm:px-3"
               >
@@ -483,6 +489,7 @@ export default function App() {
                 onSelectDrama={setSelectedDrama}
                 favoriteIds={favoriteIds}
                 onToggleFavorite={handleToggleFavorite}
+                focusSignal={searchFocusSignal}
               />
             )}
             {(activeTab === 'history' || activeTab === 'favorites') && (
@@ -604,7 +611,7 @@ export default function App() {
               {
                 label: '搜索短剧',
                 icon: Search,
-                onClick: () => setActiveTab('search'),
+                onClick: openSearchTab,
               },
               {
                 label: '下载管理',

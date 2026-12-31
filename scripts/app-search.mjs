@@ -333,17 +333,16 @@ export async function searchAppDev({ keyword = '', page = 1, search_id = '', pas
   const tab = tabs.find((t) => Number(t?.tab_type) === 11);
   if (!tab) return { success: true, keyword: kw, results: [], page: pg, has_more: false, cursor: null };
   const seen = new Set(), results = [];
-  for (const cell of tab.data || []) {
-    const video = (cell?.video_data || []).find((v) => {
-      const ct = Number(v?.content_type ?? 1004);
-      return ct === 1003 ? Number(v?.album_info?.episode_cnt) > 0 : ct === 1004 && v?.series_id;
-    });
-    if (!video) continue;
+  const pushVideo = (video, highlightTitle = '', cellNameFallback = '') => {
+    if (!video || typeof video !== 'object') return;
     const ct = Number(video.content_type ?? 1004);
     const album = ct === 1003 ? video.album_info || {} : {};
+    if (ct === 1003 ? !(Number(album.episode_cnt) > 0) : !(ct === 1004 && video.series_id)) {
+      return;
+    }
     const sid = String(ct === 1003 ? album.album_id_str || album.album_id || video.series_id : video.series_id);
-    const title = cleanTitle(cell?.search_high_light?.title?.text || album.title || video.title || cell?.cell_name || '');
-    if (!sid || !title || seen.has(sid)) continue;
+    const title = cleanTitle(highlightTitle || album.title || video.title || cellNameFallback || '');
+    if (!sid || !title || seen.has(sid)) return;
     seen.add(sid);
     const epCount = Number(album.episode_cnt ?? video.episode_cnt ?? video.episode_count ?? 0) || 0;
     results.push({
@@ -357,6 +356,33 @@ export async function searchAppDev({ keyword = '', page = 1, search_id = '', pas
       heat: String(album.heat_text || video.heat_text || ''),
       url: `https://hongguoduanju.com/detail?series_id=${sid}`,
     });
+  };
+  for (const cell of tab.data || []) {
+    const video = (cell?.video_data || []).find((v) => {
+      const ct = Number(v?.content_type ?? 1004);
+      return ct === 1003 ? Number(v?.album_info?.episode_cnt) > 0 : ct === 1004 && v?.series_id;
+    });
+    if (video) {
+      pushVideo(video, cell?.search_high_light?.title?.text || '', cell?.cell_name || '');
+    }
+    if (cell?.lynx_data) {
+      let ld = cell.lynx_data;
+      if (typeof ld === 'string') {
+        try {
+          ld = JSON.parse(ld);
+        } catch {
+          ld = null;
+        }
+      }
+      if (ld && Array.isArray(ld.cell_data)) {
+        for (const sub of ld.cell_data) {
+          const subHighlight = sub?.search_high_light?.title?.text || '';
+          for (const v of sub?.video_data || []) {
+            pushVideo(v, subHighlight, '');
+          }
+        }
+      }
+    }
   }
   const has_more = tab.has_more === true && pg < 50;
   return {

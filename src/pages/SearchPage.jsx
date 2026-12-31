@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Search, Loader2, AlertCircle, CheckCircle2, Flame, TrendingUp, Play, Trash2 } from 'lucide-react';
 import { browseCatalog, inferDramaSource, searchAllSources, searchDramas, SOURCES } from '../lib/api';
 import { clearSearchHistory, getSearchHistory, pushSearchHistory } from '../lib/storage';
@@ -11,7 +11,8 @@ const HOT_KEYWORDS = [
   '古装', '豪门', '萌宝', '系统', '年代', '悬疑',
 ];
 
-export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorite }) {
+export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorite, focusSignal = 0 }) {
+  const inputRef = useRef(null);
   const [sourceTab, setSourceTab] = useState('all');
   const [keyword, setKeyword] = useState('');
   const [activeKeyword, setActiveKeyword] = useState('');
@@ -30,6 +31,13 @@ export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorit
   // 未搜索时展示的实时热播排行榜
   const [hotRanks, setHotRanks] = useState([]);
   const [loadingRanks, setLoadingRanks] = useState(true);
+
+  useEffect(() => {
+    const rafId = window.requestAnimationFrame(() => {
+      inputRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [focusSignal]);
 
   useEffect(() => {
     let cancelled = false;
@@ -152,6 +160,8 @@ export default function SearchPage({ onSelectDrama, favoriteIds, onToggleFavorit
         <div className="relative flex-1">
           <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input
+            ref={inputRef}
+            autoFocus
             type="text"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}

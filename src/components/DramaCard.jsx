@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Heart, Play, Flame, Copy } from 'lucide-react';
 import { inferDramaSource, SOURCE_NAME_MAP } from '../lib/api';
 import { isCoverBroken, markCoverBroken, markCoverLoaded } from '../lib/coverCache';
+import { parseSeasonInfo } from '../lib/storage';
 import ContextMenu from './ContextMenu.jsx';
 
 const SOURCE_DOT_STYLE = {
@@ -19,6 +20,7 @@ export default function DramaCard({
   sequelHint = '',
 }) {
   const source = inferDramaSource(drama);
+  const seasonInfo = parseSeasonInfo(drama.series_title);
   const [menu, setMenu] = useState(null);
   const [imgError, setImgError] = useState(() => isCoverBroken(drama.cover));
 
@@ -73,6 +75,11 @@ export default function DramaCard({
                 TOP {drama.rank}
               </span>
             ) : null}
+            {seasonInfo.explicit && (
+              <span className="rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-white tabular-nums backdrop-blur-md shadow-sm">
+                第 {seasonInfo.season} 季
+              </span>
+            )}
             {updateBadge > 0 && (
               <span className="inline-flex items-center rounded-md bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums shadow-sm">
                 +{updateBadge} 集
@@ -127,7 +134,10 @@ export default function DramaCard({
 
         {/* 海报下方极简排版 */}
         <div className="flex flex-col gap-0.5 px-0.5">
-          <h3 className="line-clamp-1 text-[13px] font-medium tracking-tight text-foreground transition-colors group-hover:text-primary">
+          <h3
+            title={drama.series_title}
+            className="line-clamp-1 text-[13px] font-medium tracking-tight text-foreground transition-colors group-hover:text-primary"
+          >
             {drama.series_title}
           </h3>
           {sequelHint ? (

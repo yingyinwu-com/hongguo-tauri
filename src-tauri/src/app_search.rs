@@ -1535,6 +1535,144 @@ fn normalize_cover(raw: &str) -> String {
     crate::account::clean_cover(raw)
 }
 
+fn extract_drama_item_from_video(
+    video: &Value,
+    highlight_title: Option<&str>,
+    cell_name_fallback: Option<&str>,
+    seen: &mut HashSet<String>,
+) -> Option<super::hongguo::DramaItem> {
+    let ct = video.get("content_type").and_then(|v| v.as_i64()).unwrap_or(1004);
+    let album = if ct == 1003 { video.get("album_info") } else { None };
+    if ct == 1003 {
+        let ep = album
+            .and_then(|a| a.get("episode_cnt"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if ep == 0 {
+            return None;
+        }
+    } else if !(ct == 1004 && video.get("series_id").is_some()) {
+        return None;
+    }
+
+    let sid_val = if ct == 1003 {
+        album
+            .and_then(|a| a.get("album_id_str").or_else(|| a.get("album_id")))
+            .or_else(|| video.get("series_id"))
+    } else {
+        video.get("series_id")
+    };
+    let sid = match sid_val {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => return None,
+    };
+    if sid.is_empty() || !seen.insert(sid.clone()) {
+        return None;
+    }
+    let title_raw = highlight_title
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| album.and_then(|a| a.get("title")).and_then(|v| v.as_str()))
+        .or_else(|| video.get("title").and_then(|v| v.as_str()))
+        .or_else(|| cell_name_fallback.filter(|s| !s.trim().is_empty()))
+        .unwrap_or("");
+    let title = clean_title(title_raw);
+    if title.is_empty() {
+        return None;
+    }
+    let cover_raw = album
+        .and_then(|a| a.get("cover"))
+        .or_else(|| video.get("cover"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let episode_count = album
+        .and_then(|a| a.get("episode_cnt"))
+        .or_else(|| video.get("episode_cnt"))
+        .or_else(|| video.get("episode_count"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
+    let heat = album
+        .and_then(|a| a.get("heat_text").or_else(|| a.get("hot_text")))
+        .or_else(|| video.get("heat_text").or_else(|| video.get("hot_text")))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    Some(super::hongguo::DramaItem {
+        series_id: sid.clone(),
+        series_title: title,
+        cover: normalize_cover(cover_raw),
+        episode_count,
+        tags: Vec::new(),
+        episode_label: if episode_count > 0 { format!("全{episode_count}集") } else { String::new() },
+        rank: None,
+        heat,
+        url: format!("https://hongguoduanju.com/detail?series_id={sid}"),
+        source: Some("hongguo".to_string()),
+    })
+}
+
+fn extract_search_results_from_cells(cells: &[Value]) -> Vec<super::hongguo::DramaItem> {
+    let mut seen = HashSet::new();
+    let mut results = Vec::new();
+    for cell in cells {
+        if let Some(videos) = cell.get("video_data").and_then(|v| v.as_array()) {
+            let video = videos.iter().find(|item| {
+                let ct = item.get("content_type").and_then(|v| v.as_i64()).unwrap_or(1004);
+                if ct == 1003 {
+                    let ep = item
+                        .pointer("/album_info/episode_cnt")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    ep > 0
+                } else {
+                    ct == 1004 && item.get("series_id").is_some()
+                }
+            });
+            if let Some(v) = video {
+                if let Some(item) = extract_drama_item_from_video(
+                    v,
+                    cell.pointer("/search_high_light/title/text").and_then(|v| v.as_str()),
+                    cell.get("cell_name").and_then(|v| v.as_str()),
+                    &mut seen,
+                ) {
+                    results.push(item);
+                }
+            }
+        }
+
+        // 解析折叠在 show_type == 612 的 lynx_data.cell_data[].video_data[] 中的全部系列剧
+        if let Some(raw_lynx) = cell.get("lynx_data") {
+            let parsed_owned = match raw_lynx {
+                Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+                Value::Object(_) => None,
+                _ => None,
+            };
+            let lynx_obj = match raw_lynx {
+                Value::Object(_) => Some(raw_lynx),
+                _ => parsed_owned.as_ref(),
+            };
+            if let Some(sub_cells) = lynx_obj.and_then(|o| o.get("cell_data")).and_then(|v| v.as_array()) {
+                for sub_cell in sub_cells {
+                    let sub_highlight = sub_cell
+                        .pointer("/search_high_light/title/text")
+                        .and_then(|v| v.as_str());
+                    if let Some(sub_videos) = sub_cell.get("video_data").and_then(|v| v.as_array()) {
+                        for v in sub_videos {
+                            if let Some(item) =
+                                extract_drama_item_from_video(v, sub_highlight, None, &mut seen)
+                            {
+                                results.push(item);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    results
+}
+
 pub async fn search_app(
     keyword: &str,
     page: u32,
@@ -1661,90 +1799,11 @@ pub async fn search_app(
         .find(|t| t.get("tab_type").and_then(|v| v.as_i64()) == Some(11))
         .ok_or_else(|| "App 搜索未返回短剧结果".to_string())?;
 
-    let mut seen = HashSet::new();
-    let mut results = Vec::new();
-    if let Some(cells) = tab.get("data").and_then(|v| v.as_array()) {
-        for cell in cells {
-            let videos = match cell.get("video_data").and_then(|v| v.as_array()) {
-                Some(v) => v,
-                None => continue,
-            };
-            let video = match videos.iter().find(|item| {
-                let ct = item.get("content_type").and_then(|v| v.as_i64()).unwrap_or(1004);
-                if ct == 1003 {
-                    let ep = item
-                        .pointer("/album_info/episode_cnt")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
-                    ep > 0
-                } else {
-                    ct == 1004 && item.get("series_id").is_some()
-                }
-            }) {
-                Some(v) => v,
-                None => continue,
-            };
-
-            let ct = video.get("content_type").and_then(|v| v.as_i64()).unwrap_or(1004);
-            let album = if ct == 1003 { video.get("album_info") } else { None };
-            let sid_val = if ct == 1003 {
-                album
-                    .and_then(|a| a.get("album_id_str").or_else(|| a.get("album_id")))
-                    .or_else(|| video.get("series_id"))
-            } else {
-                video.get("series_id")
-            };
-            let sid = match sid_val {
-                Some(Value::String(s)) => s.clone(),
-                Some(Value::Number(n)) => n.to_string(),
-                _ => continue,
-            };
-            if sid.is_empty() || !seen.insert(sid.clone()) {
-                continue;
-            }
-            let title_raw = cell
-                .pointer("/search_high_light/title/text")
-                .or_else(|| album.and_then(|a| a.get("title")))
-                .or_else(|| video.get("title"))
-                .or_else(|| cell.get("cell_name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let title = clean_title(title_raw);
-            if title.is_empty() {
-                continue;
-            }
-            let cover_raw = album
-                .and_then(|a| a.get("cover"))
-                .or_else(|| video.get("cover"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let episode_count = album
-                .and_then(|a| a.get("episode_cnt"))
-                .or_else(|| video.get("episode_cnt"))
-                .or_else(|| video.get("episode_count"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0) as u32;
-            let heat = album
-                .and_then(|a| a.get("heat_text").or_else(|| a.get("hot_text")))
-                .or_else(|| video.get("heat_text").or_else(|| video.get("hot_text")))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-
-            results.push(super::hongguo::DramaItem {
-                series_id: sid.clone(),
-                series_title: title,
-                cover: normalize_cover(cover_raw),
-                episode_count,
-                tags: Vec::new(),
-                episode_label: if episode_count > 0 { format!("全{episode_count}集") } else { String::new() },
-                rank: None,
-                heat,
-                url: format!("https://hongguoduanju.com/detail?series_id={sid}"),
-                source: Some("hongguo".to_string()),
-            });
-        }
-    }
+    let results = tab
+        .get("data")
+        .and_then(|v| v.as_array())
+        .map(|cells| extract_search_results_from_cells(cells))
+        .unwrap_or_default();
 
     let has_more = tab.get("has_more").and_then(|v| v.as_bool()).unwrap_or(false) && pg < 50;
     let next_cursor = SearchCursor {
@@ -2036,4 +2095,71 @@ pub(crate) fn signed_passport_request(
         headers.push(("Cookie".into(), cookie.to_string()));
     }
     Ok(SignedRequest { url, headers, body })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_search_results_includes_lynx_seasons_and_dedupes() {
+        let lynx_payload = json!({
+            "cell_id": 1002,
+            "show_type": 612,
+            "cell_name": "系列剧",
+            "cell_data": [
+                {
+                    "cell_id": 0,
+                    "show_type": 531,
+                    "video_data": [
+                        {
+                            "series_id": "7713254734773095448",
+                            "title": "双界递援，与大夏共抗兽灾",
+                            "content_type": 1004,
+                            "episode_cnt": 101
+                        },
+                        {
+                            "series_id": "7718351089203956760",
+                            "title": "双界递援，与大夏共抗兽灾第二季",
+                            "content_type": 1004,
+                            "episode_cnt": 97
+                        },
+                        {
+                            "series_id": "7722071472956509246",
+                            "title": "双界递援，与大夏共抗兽灾第三季",
+                            "content_type": 1004,
+                            "episode_cnt": 131
+                        }
+                    ]
+                }
+            ]
+        });
+        let cells = vec![
+            json!({
+                "show_type": 369,
+                "video_data": [
+                    {
+                        "series_id": "7713254734773095448",
+                        "title": "双界递援，与大夏共抗兽灾",
+                        "content_type": 1004,
+                        "episode_cnt": 101
+                    }
+                ]
+            }),
+            json!({
+                "show_type": 612,
+                "cell_name": "系列剧",
+                "lynx_data": lynx_payload.to_string()
+            }),
+        ];
+
+        let results = extract_search_results_from_cells(&cells);
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].series_title, "双界递援，与大夏共抗兽灾");
+        assert_eq!(results[0].episode_count, 101);
+        assert_eq!(results[1].series_title, "双界递援，与大夏共抗兽灾第二季");
+        assert_eq!(results[1].episode_count, 97);
+        assert_eq!(results[2].series_title, "双界递援，与大夏共抗兽灾第三季");
+        assert_eq!(results[2].episode_count, 131);
+    }
 }

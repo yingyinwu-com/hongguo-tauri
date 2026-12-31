@@ -1947,7 +1947,10 @@ pub(crate) fn core_title(raw: &str) -> String {
     static VERSION_TAIL_RE: OnceLock<regex::Regex> = OnceLock::new();
     let bracket_re = BRACKET_RE.get_or_init(|| regex::Regex::new(r"[\(（\[【][^\)）\]】]{1,20}[\)）\]】]").unwrap());
     let season_re = SEASON_TAIL_RE.get_or_init(|| {
-        regex::Regex::new(r"(?i)\s*(第\s*[0-9一二三四五六七八九十百两]+\s*[季部期]|season\s*\d+|s\d+|[2-9])\s*$").unwrap()
+        regex::Regex::new(
+            r"(?i)\s*(第\s*[0-9一二三四五六七八九十百两]+\s*[季部期篇]|之\s*[二三四五六七八九十两]|season\s*\d+|s\d+|Ⅱ|ⅱ|Ⅲ|ⅲ|Ⅳ|ⅳ|\b(?:II|III|IV)\b|续集|下部|下篇|[2-9])\s*$",
+        )
+        .unwrap()
     });
     let version_re = VERSION_TAIL_RE.get_or_init(|| {
         regex::Regex::new(r"\s*(短剧版|漫剧版|动态漫版|动漫版|真人版|新版|旧版|完整版|精编版|特别篇|番外篇?)\s*$").unwrap()
@@ -1957,7 +1960,7 @@ pub(crate) fn core_title(raw: &str) -> String {
         t = bracket_re.replace_all(&t, "").trim().to_string();
         t = season_re.replace_all(&t, "").trim().to_string();
         t = version_re.replace_all(&t, "").trim().to_string();
-        t = t.trim_matches(|c: char| matches!(c, '《' | '》' | '-' | ':' | '：' | '·' | '—' | ' ')).to_string();
+        t = t.trim_matches(|c: char| matches!(c, '《' | '》' | '-' | ':' | '：' | '·' | '—' | '，' | ',' | ' ')).to_string();
         if t == prev {
             break;
         }
@@ -1980,6 +1983,16 @@ fn parse_cn_num(raw: &str) -> Option<u32> {
         "八" => Some(8),
         "九" => Some(9),
         "十" => Some(10),
+        "十一" => Some(11),
+        "十二" => Some(12),
+        "十三" => Some(13),
+        "十四" => Some(14),
+        "十五" => Some(15),
+        "十六" => Some(16),
+        "十七" => Some(17),
+        "十八" => Some(18),
+        "十九" => Some(19),
+        "二十" => Some(20),
         _ => None,
     }
 }
@@ -2409,30 +2422,65 @@ pub async fn fetch_series_seasons(series_id: &str, series_title: &str) -> Result
     if base.chars().count() < 2 || base_key.is_empty() {
         return Ok(Vec::new());
     }
-    let Ok(sr) = crate::app_search::search_app(&base, 1, None).await else {
-        return Ok(Vec::new());
-    };
     let mut seen = std::collections::HashSet::new();
     let mut matched = Vec::new();
-    for item in sr.results {
-        if norm_title_key(&item.series_title) != base_key {
-            continue;
+    let collect_items = |items: Vec<DramaItem>,
+                         seen: &mut std::collections::HashSet<String>,
+                         matched: &mut Vec<SeasonItem>| {
+        for item in items {
+            if norm_title_key(&item.series_title) != base_key {
+                continue;
+            }
+            if !seen.insert(item.series_id.clone()) {
+                continue;
+            }
+            let s_idx = parse_season_num(&item.series_title);
+            matched.push(SeasonItem {
+                current: item.series_id == sid,
+                upcoming: item.episode_count == 0,
+                label: format!("第 {s_idx} 季"),
+                series_id: item.series_id,
+                series_title: item.series_title,
+                season_index: s_idx,
+                episode_count: item.episode_count,
+                cover: item.cover,
+            });
         }
-        if !seen.insert(item.series_id.clone()) {
-            continue;
+    };
+
+    if let Ok(sr) = crate::app_search::search_app(&base, 1, None).await {
+        collect_items(sr.results, &mut seen, &mut matched);
+    }
+
+    // 子句兜底：完整标题未召回多季时，尝试用首个分句再检索一次
+    if matched.len() <= 1 {
+        let clause = base
+            .split(|c| matches!(c, '，' | ',' | '：' | ':' | '·' | '—' | '-'))
+            .next()
+            .unwrap_or("")
+            .trim();
+        if clause.chars().count() >= 4 && clause != base {
+            if let Ok(sr) = crate::app_search::search_app(clause, 1, None).await {
+                collect_items(sr.results, &mut seen, &mut matched);
+            }
         }
-        let s_idx = parse_season_num(&item.series_title);
+    }
+
+    // 若搜索结果命中了其他季但漏掉了当前剧集，补回当前季避免缺失
+    if !matched.is_empty() && seen.insert(sid.to_string()) {
+        let s_idx = parse_season_num(series_title);
         matched.push(SeasonItem {
-            current: item.series_id == sid,
-            upcoming: item.episode_count == 0,
+            current: true,
+            upcoming: false,
             label: format!("第 {s_idx} 季"),
-            series_id: item.series_id,
-            series_title: item.series_title,
+            series_id: sid.to_string(),
+            series_title: series_title.trim().to_string(),
             season_index: s_idx,
-            episode_count: item.episode_count,
-            cover: item.cover,
+            episode_count: 0,
+            cover: String::new(),
         });
     }
+
     if matched.len() <= 1 {
         return Ok(Vec::new());
     }
@@ -2734,6 +2782,16 @@ mod tests {
         assert_eq!(parse_season_num("某某短剧之三"), 3);
         assert_eq!(parse_season_num("重生1998"), 1);
         assert_eq!(parse_season_num("师承家学，困厄自消2（漫剧版）"), 2);
+        assert_eq!(parse_season_num("双界递援，与大夏共抗兽灾"), 1);
+        assert_eq!(parse_season_num("双界递援，与大夏共抗兽灾第二季"), 2);
+        assert_eq!(parse_season_num("双界递援，与大夏共抗兽灾第三季"), 3);
+        assert_eq!(parse_season_num("双界递援，与大夏共抗兽灾，第二季"), 2);
+        assert_eq!(parse_season_num("某某短剧之二"), 2);
+        assert_eq!(core_title("双界递援，与大夏共抗兽灾"), "双界递援，与大夏共抗兽灾");
+        assert_eq!(core_title("双界递援，与大夏共抗兽灾第二季"), "双界递援，与大夏共抗兽灾");
+        assert_eq!(core_title("双界递援，与大夏共抗兽灾第三季"), "双界递援，与大夏共抗兽灾");
+        assert_eq!(core_title("双界递援，与大夏共抗兽灾，第二季"), "双界递援，与大夏共抗兽灾");
+        assert_eq!(core_title("某某短剧之二"), "某某短剧");
 
         let mk = |id: &str, title: &str, idx: u32| SeasonItem {
             current: false,
@@ -2773,6 +2831,16 @@ mod tests {
         assert_eq!(labels3.len(), 2);
         assert_ne!(labels3[0], labels3[1]);
         assert!(labels3.iter().any(|l| l.contains("漫剧版")));
+
+        // 4) 三季系列剧：《双界递援，与大夏共抗兽灾》第 1/2/3 季
+        let mut s4 = vec![
+            mk("3", "双界递援，与大夏共抗兽灾第三季", parse_season_num("双界递援，与大夏共抗兽灾第三季")),
+            mk("1", "双界递援，与大夏共抗兽灾", parse_season_num("双界递援，与大夏共抗兽灾")),
+            mk("2", "双界递援，与大夏共抗兽灾第二季", parse_season_num("双界递援，与大夏共抗兽灾第二季")),
+        ];
+        finalize_season_labels(&mut s4, true);
+        let labels4: Vec<&str> = s4.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels4, vec!["第 1 季", "第 2 季", "第 3 季"]);
     }
 
     #[test]

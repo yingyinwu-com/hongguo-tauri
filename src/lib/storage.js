@@ -96,13 +96,92 @@ function isValidSeriesId(id) {
 
 export function parseSeasonInfo(title) {
   const t = String(title || '').trim();
-  const cnMap = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
-  const m = t.match(/^(.*?)\s*[（(【]?(?:第\s*([一二两三四五六七八九十\d]+)\s*季|season\s*(\d+)|s(\d+)|([2-9]))[）)】]?\s*$/i);
-  if (!m) return { base: t, season: 1, explicit: false };
-  const base = (m[1] || '').replace(/[《》\s]+$/g, '').trim();
-  const rawNum = m[2] || m[3] || m[4] || m[5];
-  const season = cnMap[rawNum] || Number(rawNum) || 1;
-  return { base: base || t, season, explicit: true };
+  const cnMap = {
+    一: 1,
+    二: 2,
+    两: 2,
+    三: 3,
+    四: 4,
+    五: 5,
+    六: 6,
+    七: 7,
+    八: 8,
+    九: 9,
+    十: 10,
+    十一: 11,
+    十二: 12,
+    十三: 13,
+    十四: 14,
+    十五: 15,
+    十六: 16,
+    十七: 17,
+    十八: 18,
+    十九: 19,
+    二十: 20,
+  };
+  const parseNum = (raw) => {
+    if (!raw) return 0;
+    return cnMap[raw] || Number(raw) || 0;
+  };
+  const cleanBase = (s) =>
+    String(s || '')
+      .replace(/[《》\s，,：:\-·—]+$/g, '')
+      .trim();
+
+  // 1. 显式季/部/期/篇/season/sN
+  const explicitMatch = t.match(
+    /^(.*?)\s*[（(【]?(?:第\s*(二十|十[一二三四五六七八九]|[一二两三四五六七八九十]|\d+)\s*[季部期篇]|season\s*(\d+)|\bs(\d+)\b)[）)】]?\s*$/i
+  );
+  if (explicitMatch) {
+    const season = parseNum(explicitMatch[2] || explicitMatch[3] || explicitMatch[4]) || 1;
+    return { base: cleanBase(explicitMatch[1]) || t, season, explicit: true };
+  }
+
+  // 2. "之二 / 之三 ..."
+  const zhiMatch = t.match(/^(.*?)之\s*([二三四五六七八九十两])\s*$/);
+  if (zhiMatch) {
+    const season = parseNum(zhiMatch[2]);
+    if (season >= 2) {
+      return { base: cleanBase(zhiMatch[1]) || t, season, explicit: true };
+    }
+  }
+
+  // 3. 罗马数字 II/III/IV/Ⅱ/Ⅲ/Ⅳ
+  const romanMatch = t.match(/^(.*?)\s*(Ⅱ|ⅱ|Ⅲ|ⅲ|Ⅳ|ⅳ|\b(?:II|III|IV)\b)\s*$/);
+  if (romanMatch) {
+    const romanMap = { Ⅱ: 2, ⅱ: 2, II: 2, Ⅲ: 3, ⅲ: 3, III: 3, Ⅳ: 4, ⅳ: 4, IV: 4 };
+    const season = romanMap[romanMatch[2]] || 0;
+    if (season >= 2) {
+      return { base: cleanBase(romanMatch[1]) || t, season, explicit: true };
+    }
+  }
+
+  // 4. 续集 / 下部 / 下篇
+  const sequelMatch = t.match(/^(.*?)\s*(?:续集|下部|下篇)\s*$/);
+  if (sequelMatch) {
+    return { base: cleanBase(sequelMatch[1]) || t, season: 2, explicit: true };
+  }
+
+  // 5. 剥除末尾括号标签与版本后缀后，识别独立末尾季号（如《剧名2》-> 2，排除年份 1998/2025）
+  let cleaned = t.replace(/^[《"'“‘]+|[》"'”’]+$/g, '').trim();
+  const bracketRe = /[(（\[【][^）)\]】]{1,20}[)）\]】]\s*$/;
+  const versionRe = /\s*(?:短剧版|漫剧版|动态漫版|动漫版|真人版|新版|旧版|完整版|精编版|特别篇|番外篇?)\s*$/;
+  for (let i = 0; i < 3; i++) {
+    const prev = cleaned;
+    cleaned = cleaned.replace(bracketRe, '').trim().replace(versionRe, '').trim();
+    if (cleaned === prev) break;
+  }
+  const trailingMatch = cleaned.match(/^(.*?)(\d{1,2})\s*$/);
+  if (trailingMatch) {
+    const before = trailingMatch[1] || '';
+    const prevIsDigit = /\d$/.test(before);
+    const num = Number(trailingMatch[2]);
+    if (!prevIsDigit && num >= 2 && num <= 20) {
+      return { base: cleanBase(before) || t, season: num, explicit: true };
+    }
+  }
+
+  return { base: t, season: 1, explicit: false };
 }
 
 export function isFurtherProgress(candidate, current) {
