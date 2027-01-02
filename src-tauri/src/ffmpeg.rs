@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -150,6 +150,10 @@ fn default_quality() -> String {
     "auto".to_string()
 }
 
+fn default_download_threads() -> u8 {
+    4
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -165,6 +169,10 @@ pub struct AppSettings {
     pub allow_lower_quality: bool,
     #[serde(default = "default_true")]
     pub bypass_proxy_direct: bool,
+    #[serde(default = "default_download_threads")]
+    pub download_threads: u8,
+    #[serde(default)]
+    pub generate_nfo: bool,
 }
 
 impl Default for AppSettings {
@@ -176,6 +184,8 @@ impl Default for AppSettings {
             download_quality: default_quality(),
             allow_lower_quality: true,
             bypass_proxy_direct: true,
+            download_threads: default_download_threads(),
+            generate_nfo: false,
         }
     }
 }
@@ -187,6 +197,7 @@ pub fn load_settings() -> AppSettings {
             if parsed.download_dir.trim().is_empty() {
                 parsed.download_dir = default_download_dir().to_string_lossy().to_string();
             }
+            parsed.download_threads = parsed.download_threads.clamp(1, 8);
             BYPASS_PROXY_DIRECT.store(parsed.bypass_proxy_direct, Ordering::Relaxed);
             return parsed;
         }
@@ -203,7 +214,8 @@ pub fn save_settings(patch: serde_json::Value) -> Result<AppSettings, String> {
             dst.insert(k.clone(), v.clone());
         }
     }
-    let next: AppSettings = serde_json::from_value(current).map_err(|e| e.to_string())?;
+    let mut next: AppSettings = serde_json::from_value(current).map_err(|e| e.to_string())?;
+    next.download_threads = next.download_threads.clamp(1, 8);
     let serialized = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
     std::fs::write(settings_file(), serialized).map_err(|e| format!("保存设置失败: {e}"))?;
     BYPASS_PROXY_DIRECT.store(next.bypass_proxy_direct, Ordering::Relaxed);
@@ -961,6 +973,314 @@ async fn send_media_download_request(
     }
 }
 
+fn parse_content_range_total(cr: &str) -> Option<u64> {
+    let (_, total_part) = cr.split_once('/')?;
+    let t = total_part.trim();
+    if t == "*" || t.is_empty() {
+        return None;
+    }
+    t.parse::<u64>().ok().filter(|&n| n > 0)
+}
+
+/// 单文件多线程 Range 分块下载（1–8 路并发）。
+/// 返回 `Ok(None)` 表示上游不支持 Range 或文件大小不适合分块，调用方应平滑回退单流下载。
+async fn download_media_chunked(
+    media_url: &str,
+    referer: &str,
+    ua: &str,
+    threads: u8,
+    cancel: &Arc<Notify>,
+    task_id: &str,
+    is_encrypted: bool,
+) -> Result<Option<Vec<u8>>, String> {
+    let chunk_count = threads.clamp(1, 8) as usize;
+    if chunk_count <= 1 {
+        return Ok(None);
+    }
+
+    let ref_clean = referer.trim();
+    let attempts: Vec<Option<&str>> = if ref_clean.is_empty() {
+        vec![None, Some("https://novelquickapp.com/")]
+    } else {
+        vec![Some(ref_clean), None]
+    };
+
+    let mut probed: Option<(u64, Option<String>)> = None;
+    for ref_opt in attempts {
+        let mut req = media_download_client()
+            .get(media_url)
+            .header("User-Agent", ua)
+            .header("Accept-Encoding", "identity")
+            .header("Range", "bytes=0-0");
+        if let Some(r) = ref_opt {
+            req = req.header("Referer", r);
+        }
+        let Ok(resp) = req.send().await else {
+            continue;
+        };
+        if resp.status().as_u16() == 206 {
+            let cr = resp
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if let Some(total) = parse_content_range_total(cr) {
+                if (1_048_576..=268_435_456).contains(&total) {
+                    probed = Some((total, ref_opt.map(|s| s.to_string())));
+                }
+                break;
+            }
+        }
+        if resp.status().as_u16() != 403 {
+            break;
+        }
+    }
+
+    let Some((total, used_ref)) = probed else {
+        return Ok(None);
+    };
+    {
+        let mut q = queue_state().lock().await;
+        if let Some(t) = q.tasks.iter_mut().find(|x| x.id == task_id) {
+            t.total_bytes = total;
+        }
+    }
+
+    let part_size = (total + chunk_count as u64 - 1) / chunk_count as u64;
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let progress_cap: u64 = if is_encrypted { 95 } else { 99 };
+
+    let mut handles = Vec::with_capacity(chunk_count);
+    for i in 0..chunk_count {
+        let start = i as u64 * part_size;
+        if start >= total {
+            break;
+        }
+        let end = (start + part_size - 1).min(total - 1);
+        let expected_len = (end - start + 1) as usize;
+        let url_s = media_url.to_string();
+        let ua_s = ua.to_string();
+        let ref_s = used_ref.clone();
+        let dl_counter = downloaded.clone();
+        let cancel_flag = cancelled.clone();
+        let cancel_notify = cancel.clone();
+        let tid = task_id.to_string();
+
+        handles.push(tokio::spawn(async move {
+            let mut last_err = String::from("分块下载失败");
+            for attempt in 0..3u32 {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return Err("__CANCELLED__".to_string());
+                }
+                let mut req = media_download_client()
+                    .get(&url_s)
+                    .header("User-Agent", &ua_s)
+                    .header("Accept-Encoding", "identity")
+                    .header("Range", format!("bytes={start}-{end}"));
+                if let Some(r) = ref_s.as_deref() {
+                    req = req.header("Referer", r);
+                }
+                let mut resp = match req.send().await {
+                    Ok(r) if r.status().as_u16() == 206 => r,
+                    Ok(r) => {
+                        last_err = format!("分块 HTTP {}", r.status().as_u16());
+                        if attempt < 2 {
+                            tokio::time::sleep(Duration::from_millis(180 * (attempt + 1) as u64)).await;
+                        }
+                        continue;
+                    }
+                    Err(e) => {
+                        last_err = format!("分块请求失败: {e}");
+                        if attempt < 2 {
+                            tokio::time::sleep(Duration::from_millis(180 * (attempt + 1) as u64)).await;
+                        }
+                        continue;
+                    }
+                };
+                let mut part_buf = Vec::with_capacity(expected_len);
+                let mut part_added: u64 = 0;
+                let mut ok = true;
+                loop {
+                    tokio::select! {
+                        _ = cancel_notify.notified() => {
+                            cancel_flag.store(true, Ordering::Relaxed);
+                            return Err("__CANCELLED__".to_string());
+                        }
+                        cr = resp.chunk() => {
+                            match cr {
+                                Ok(Some(chunk)) => {
+                                    let n = chunk.len() as u64;
+                                    part_buf.extend_from_slice(&chunk);
+                                    part_added += n;
+                                    let cur_total = dl_counter.fetch_add(n, Ordering::Relaxed) + n;
+                                    if (cur_total & 0x3ffff) < n || cur_total >= total {
+                                        let mut q = queue_state().lock().await;
+                                        if let Some(t) = q.tasks.iter_mut().find(|x| x.id == tid) {
+                                            t.bytes = cur_total.min(total);
+                                            t.progress = ((t.bytes * progress_cap) / total).min(progress_cap) as u32;
+                                        }
+                                    }
+                                }
+                                Ok(None) => break,
+                                Err(e) => {
+                                    last_err = format!("分块读取中断: {e}");
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if ok && part_buf.len() == expected_len {
+                    return Ok((start as usize, part_buf));
+                }
+                dl_counter.fetch_sub(part_added, Ordering::Relaxed);
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_millis(180 * (attempt + 1) as u64)).await;
+                }
+            }
+            Err(last_err)
+        }));
+    }
+
+    let mut full = vec![0u8; total as usize];
+    for h in handles {
+        match h.await {
+            Ok(Ok((offset, data))) => {
+                full[offset..offset + data.len()].copy_from_slice(&data);
+            }
+            Ok(Err(e)) if e == "__CANCELLED__" => {
+                return Err("__CANCELLED__".to_string());
+            }
+            Ok(Err(_)) | Err(_) => {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err("__CANCELLED__".to_string());
+                }
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(full))
+}
+
+fn xml_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn render_tvshow_nfo(title: &str, plot: &str, tags: &[String], series_id: &str) -> String {
+    let mut genres = String::new();
+    for tag in tags.iter().take(6) {
+        let t = tag.trim();
+        if !t.is_empty() {
+            genres.push_str(&format!("  <genre>{}</genre>\n", xml_escape(t)));
+        }
+    }
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+<tvshow>\n\
+  <title>{}</title>\n\
+  <plot>{}</plot>\n\
+{genres}  <studio>红果短剧</studio>\n\
+  <uniqueid type=\"hongguo\" default=\"true\">{}</uniqueid>\n\
+  <thumb aspect=\"poster\">poster.jpg</thumb>\n\
+</tvshow>\n",
+        xml_escape(title),
+        xml_escape(plot),
+        xml_escape(series_id)
+    )
+}
+
+fn render_movie_nfo(title: &str, plot: &str, tags: &[String], series_id: &str) -> String {
+    let mut genres = String::new();
+    for tag in tags.iter().take(6) {
+        let t = tag.trim();
+        if !t.is_empty() {
+            genres.push_str(&format!("  <genre>{}</genre>\n", xml_escape(t)));
+        }
+    }
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+<movie>\n\
+  <title>{}</title>\n\
+  <plot>{}</plot>\n\
+{genres}  <studio>红果短剧</studio>\n\
+  <uniqueid type=\"hongguo\" default=\"true\">{}</uniqueid>\n\
+  <thumb aspect=\"poster\">poster.jpg</thumb>\n\
+</movie>\n",
+        xml_escape(title),
+        xml_escape(plot),
+        xml_escape(series_id)
+    )
+}
+
+async fn write_series_nfo_and_poster(
+    series_id: &str,
+    fallback_title: &str,
+    series_dir: &Path,
+    write_movie_nfo: bool,
+) {
+    let detail_opt = if series_id.starts_with("xifan:") || series_id.starts_with("hema:") {
+        None
+    } else {
+        super::app_playback::fetch_app_episode_list(series_id).await.ok()
+    };
+    let (title, plot, tags, cover) = if let Some(d) = detail_opt {
+        (
+            if d.series_title.trim().is_empty() {
+                fallback_title.to_string()
+            } else {
+                d.series_title
+            },
+            d.intro,
+            d.tags,
+            d.cover,
+        )
+    } else {
+        (fallback_title.to_string(), String::new(), Vec::new(), String::new())
+    };
+
+    let nfo_name = if write_movie_nfo { "movie.nfo" } else { "tvshow.nfo" };
+    let nfo_path = series_dir.join(nfo_name);
+    if write_movie_nfo || !nfo_path.exists() {
+        let xml = if write_movie_nfo {
+            render_movie_nfo(&title, &plot, &tags, series_id)
+        } else {
+            render_tvshow_nfo(&title, &plot, &tags, series_id)
+        };
+        let _ = tokio::fs::write(&nfo_path, xml).await;
+    }
+
+    let poster_path = series_dir.join("poster.jpg");
+    if !poster_path.exists() && !cover.trim().is_empty() {
+        if let Ok(resp) = media_download_client()
+            .get(cover.trim())
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(bytes) = resp.bytes().await {
+                    if bytes.len() > 512 {
+                        let _ = tokio::fs::write(&poster_path, &bytes).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn drain_queue() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
         loop {
@@ -994,104 +1314,147 @@ fn drain_queue() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Sen
                     }
 
                     let mut play_info = resolve_play_raw_for_download(&task.series_id, &task.vid, &settings).await?;
-                    let ua = super::app_search::build_app_ua(&super::app_search::current_profile(), "71332", true);
-                    let mut resp = match send_media_download_request(&play_info.url, &play_info.referer, &ua).await {
-                        Ok(r) => r,
-                        Err(first_err)
-                            if (first_err.contains("403") || first_err.contains("410"))
-                                && !task.vid.starts_with("xifan:")
-                                && !task.vid.starts_with("hema:") =>
-                        {
-                            // 链接可能过期或被单设备风控拦截，轮换设备重取一次直链
-                            super::app_search::rotate_profile_and_clear_identity();
-                            play_info = resolve_play_raw_for_download(&task.series_id, &task.vid, &settings).await?;
-                            let retry_ua = super::app_search::build_app_ua(&super::app_search::current_profile(), "71332", true);
-                            send_media_download_request(&play_info.url, &play_info.referer, &retry_ua).await?
-                        }
-                        Err(e) => return Err(e),
+                    let mut ua = super::app_search::build_app_ua(&super::app_search::current_profile(), "71332", true);
+                    let is_encrypted = play_info
+                        .spade_a
+                        .as_deref()
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false);
+
+                    // 优先尝试单文件多线程 Range 分块下载（默认 4 路，可配 1–8 路）
+                    let chunked_bytes = if settings.download_threads > 1 {
+                        download_media_chunked(
+                            &play_info.url,
+                            &play_info.referer,
+                            &ua,
+                            settings.download_threads,
+                            &cancel,
+                            &task.id,
+                            is_encrypted,
+                        )
+                        .await?
+                    } else {
+                        None
                     };
 
-                    let spade_a = play_info.spade_a;
-                    let total = resp.content_length().unwrap_or(0);
-                    {
-                        let mut q = queue_state().lock().await;
-                        if let Some(t) = q.tasks.iter_mut().find(|x| x.id == task.id) {
-                            t.total_bytes = total;
-                        }
-                    }
-
-                    if let Some(spade) = spade_a.filter(|s| !s.trim().is_empty()) {
-                        let key = super::mp4_decrypt::derive_key(&spade)?;
-                        let mut enc_buf: Vec<u8> = Vec::with_capacity(total as usize);
-                        let mut received: u64 = 0;
-                        loop {
-                            tokio::select! {
-                                _ = cancel.notified() => {
-                                    return Err("__CANCELLED__".to_string());
-                                }
-                                chunk_res = resp.chunk() => {
-                                    match chunk_res {
-                                        Ok(Some(chunk)) => {
-                                            received += chunk.len() as u64;
-                                            enc_buf.extend_from_slice(&chunk);
-                                            let mut q = queue_state().lock().await;
-                                            if let Some(t) = q.tasks.iter_mut().find(|x| x.id == task.id) {
-                                                t.bytes = received;
-                                                if total > 0 {
-                                                    t.progress = ((received * 95) / total).min(95) as u32;
-                                                }
-                                            }
-                                        }
-                                        Ok(None) => break,
-                                        Err(e) => return Err(format!("下载流中断: {e}")),
-                                    }
-                                }
-                            }
-                        }
-                        if enc_buf.len() < 1024 {
-                            return Err("下载到的片源数据过短或为空".to_string());
-                        }
-                        let decrypted = tokio::task::spawn_blocking(move || {
-                            super::mp4_decrypt::decrypt_mp4_buffer(enc_buf, &key)
-                        })
-                        .await
-                        .map_err(|e| format!("解密任务异常: {e}"))??;
-                        tokio::fs::write(&part_path, &decrypted)
-                            .await
-                            .map_err(|e| format!("写入解密文件失败: {e}"))?;
-                    } else {
-                        let mut file = tokio::fs::File::create(&part_path)
-                            .await
-                            .map_err(|e| format!("创建下载文件失败: {e}"))?;
-                        let mut received: u64 = 0;
-                        loop {
-                            tokio::select! {
-                                _ = cancel.notified() => {
-                                    return Err("__CANCELLED__".to_string());
-                                }
-                                chunk_res = resp.chunk() => {
-                                    match chunk_res {
-                                        Ok(Some(chunk)) => {
-                                            received += chunk.len() as u64;
-                                            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
-                                            let mut q = queue_state().lock().await;
-                                            if let Some(t) = q.tasks.iter_mut().find(|x| x.id == task.id) {
-                                                t.bytes = received;
-                                                if total > 0 {
-                                                    t.progress = ((received * 99) / total).min(99) as u32;
-                                                }
-                                            }
-                                        }
-                                        Ok(None) => break,
-                                        Err(e) => return Err(format!("下载流中断: {e}")),
-                                    }
-                                }
-                            }
-                        }
-                        file.flush().await.map_err(|e| e.to_string())?;
-                        drop(file);
-                        if received < 1024 {
+                    if let Some(raw_bytes) = chunked_bytes {
+                        if raw_bytes.len() < 1024 {
                             return Err("下载到的视频数据过短或为空".to_string());
+                        }
+                        if let Some(spade) = play_info.spade_a.filter(|s| !s.trim().is_empty()) {
+                            let key = super::mp4_decrypt::derive_key(&spade)?;
+                            let decrypted = tokio::task::spawn_blocking(move || {
+                                super::mp4_decrypt::decrypt_mp4_buffer(raw_bytes, &key)
+                            })
+                            .await
+                            .map_err(|e| format!("解密任务异常: {e}"))??;
+                            tokio::fs::write(&part_path, &decrypted)
+                                .await
+                                .map_err(|e| format!("写入解密文件失败: {e}"))?;
+                        } else {
+                            tokio::fs::write(&part_path, &raw_bytes)
+                                .await
+                                .map_err(|e| format!("写入下载文件失败: {e}"))?;
+                        }
+                    } else {
+                        let mut resp = match send_media_download_request(&play_info.url, &play_info.referer, &ua).await {
+                            Ok(r) => r,
+                            Err(first_err)
+                                if (first_err.contains("403") || first_err.contains("410"))
+                                    && !task.vid.starts_with("xifan:")
+                                    && !task.vid.starts_with("hema:") =>
+                            {
+                                // 链接可能过期或被单设备风控拦截，轮换设备重取一次直链
+                                super::app_search::rotate_profile_and_clear_identity();
+                                play_info = resolve_play_raw_for_download(&task.series_id, &task.vid, &settings).await?;
+                                ua = super::app_search::build_app_ua(&super::app_search::current_profile(), "71332", true);
+                                send_media_download_request(&play_info.url, &play_info.referer, &ua).await?
+                            }
+                            Err(e) => return Err(e),
+                        };
+
+                        let spade_a = play_info.spade_a;
+                        let total = resp.content_length().unwrap_or(0);
+                        {
+                            let mut q = queue_state().lock().await;
+                            if let Some(t) = q.tasks.iter_mut().find(|x| x.id == task.id) {
+                                t.total_bytes = total;
+                            }
+                        }
+
+                        if let Some(spade) = spade_a.filter(|s| !s.trim().is_empty()) {
+                            let key = super::mp4_decrypt::derive_key(&spade)?;
+                            let mut enc_buf: Vec<u8> = Vec::with_capacity(total as usize);
+                            let mut received: u64 = 0;
+                            loop {
+                                tokio::select! {
+                                    _ = cancel.notified() => {
+                                        return Err("__CANCELLED__".to_string());
+                                    }
+                                    chunk_res = resp.chunk() => {
+                                        match chunk_res {
+                                            Ok(Some(chunk)) => {
+                                                received += chunk.len() as u64;
+                                                enc_buf.extend_from_slice(&chunk);
+                                                let mut q = queue_state().lock().await;
+                                                if let Some(t) = q.tasks.iter_mut().find(|x| x.id == task.id) {
+                                                    t.bytes = received;
+                                                    if total > 0 {
+                                                        t.progress = ((received * 95) / total).min(95) as u32;
+                                                    }
+                                                }
+                                            }
+                                            Ok(None) => break,
+                                            Err(e) => return Err(format!("下载流中断: {e}")),
+                                        }
+                                    }
+                                }
+                            }
+                            if enc_buf.len() < 1024 {
+                                return Err("下载到的片源数据过短或为空".to_string());
+                            }
+                            let decrypted = tokio::task::spawn_blocking(move || {
+                                super::mp4_decrypt::decrypt_mp4_buffer(enc_buf, &key)
+                            })
+                            .await
+                            .map_err(|e| format!("解密任务异常: {e}"))??;
+                            tokio::fs::write(&part_path, &decrypted)
+                                .await
+                                .map_err(|e| format!("写入解密文件失败: {e}"))?;
+                        } else {
+                            let mut file = tokio::fs::File::create(&part_path)
+                                .await
+                                .map_err(|e| format!("创建下载文件失败: {e}"))?;
+                            let mut received: u64 = 0;
+                            loop {
+                                tokio::select! {
+                                    _ = cancel.notified() => {
+                                        return Err("__CANCELLED__".to_string());
+                                    }
+                                    chunk_res = resp.chunk() => {
+                                        match chunk_res {
+                                            Ok(Some(chunk)) => {
+                                                received += chunk.len() as u64;
+                                                file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+                                                let mut q = queue_state().lock().await;
+                                                if let Some(t) = q.tasks.iter_mut().find(|x| x.id == task.id) {
+                                                    t.bytes = received;
+                                                    if total > 0 {
+                                                        t.progress = ((received * 99) / total).min(99) as u32;
+                                                    }
+                                                }
+                                            }
+                                            Ok(None) => break,
+                                            Err(e) => return Err(format!("下载流中断: {e}")),
+                                        }
+                                    }
+                                }
+                            }
+                            file.flush().await.map_err(|e| e.to_string())?;
+                            drop(file);
+                            if received < 1024 {
+                                return Err("下载到的视频数据过短或为空".to_string());
+                            }
                         }
                     }
 
@@ -1101,6 +1464,18 @@ fn drain_queue() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Sen
                     tokio::fs::rename(&part_path, &task.file_path)
                         .await
                         .map_err(|e| format!("重命名文件失败: {e}"))?;
+                    if settings.generate_nfo {
+                        if let Some(parent) = Path::new(&task.file_path).parent() {
+                            if !parent.join("tvshow.nfo").exists() {
+                                let sid = task.series_id.clone();
+                                let title = task.series_title.clone();
+                                let dir_buf = parent.to_path_buf();
+                                tokio::spawn(async move {
+                                    write_series_nfo_and_poster(&sid, &title, &dir_buf, false).await;
+                                });
+                            }
+                        }
+                    }
                     Ok(())
                 }
                 .await;
@@ -1216,6 +1591,9 @@ pub async fn merge_series_downloads(series_id: &str) -> Result<MergeResponse, St
             .rev()
             .collect();
         return Err(format!("FFmpeg 合并失败: {tail}"));
+    }
+    if load_settings().generate_nfo {
+        write_series_nfo_and_poster(series_id, &done[0].series_title, series_dir, true).await;
     }
     Ok(MergeResponse {
         success: true,
@@ -1935,4 +2313,25 @@ pub fn clear_transcode_cache() -> Result<CacheStats, String> {
 
 pub fn clear_all_media_cache() -> Result<CacheStats, String> {
     clear_transcode_cache()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_nfo_xml_escape_and_render() {
+        assert_eq!(xml_escape("A & B <C> \"D\" 'E'"), "A &amp; B &lt;C&gt; &quot;D&quot; &apos;E&apos;");
+        let tags = vec!["逆袭".to_string(), "甜宠 & 喜剧".to_string()];
+        let movie = render_movie_nfo("测试剧<1>", "剧情介绍", &tags, "7722839471921581080");
+        assert!(movie.contains("<movie>"));
+        assert!(movie.contains("<title>测试剧&lt;1&gt;</title>"));
+        assert!(movie.contains("<genre>甜宠 &amp; 喜剧</genre>"));
+        assert!(movie.contains("<uniqueid type=\"hongguo\" default=\"true\">7722839471921581080</uniqueid>"));
+        assert!(movie.contains("<thumb aspect=\"poster\">poster.jpg</thumb>"));
+
+        let tv = render_tvshow_nfo("测试剧", "简介", &tags, "123");
+        assert!(tv.contains("<tvshow>"));
+        assert!(tv.contains("</tvshow>"));
+    }
 }

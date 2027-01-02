@@ -375,6 +375,7 @@ export default function App() {
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15"
               >
                 <ArrowUpCircle className="h-3.5 w-3.5" />
+                <span className="sm:hidden">v{updateInfo.latest_version}</span>
                 <span className="hidden sm:inline">发现新版本 v{updateInfo.latest_version}</span>
               </button>
             )}

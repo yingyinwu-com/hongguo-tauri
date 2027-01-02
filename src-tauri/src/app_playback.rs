@@ -28,6 +28,8 @@ const DETAIL_HOSTS: [&str; 3] = [
 ];
 const VIDEO_MODEL_V1_PATH: &str = "/novel/player/video_model/v1/";
 const MULTI_VIDEO_MODEL_PLAYER_PATH: &str = "/novel/player/multi_video_model/player/v1";
+const PLAYER_SINGLE_TAB_URL: &str =
+    "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/video_tab/video_model/v1/";
 const VIDEO_TAB_API_PATH: &str = "/reading/bookapi/video_tab/multi_video_model/v1/";
 const VIDEO_REFERER: &str = "https://novelquickapp.com/";
 
@@ -41,6 +43,7 @@ enum PlayRoute {
     V5TabHl = 4,
     V5PlayerB = 5,
     LegacyPlayerB = 6,
+    PlayerSingleA = 7,
 }
 
 impl PlayRoute {
@@ -52,6 +55,7 @@ impl PlayRoute {
             4 => Self::V5TabHl,
             5 => Self::V5PlayerB,
             6 => Self::LegacyPlayerB,
+            7 => Self::PlayerSingleA,
             _ => Self::None,
         }
     }
@@ -64,6 +68,7 @@ impl PlayRoute {
             Self::V5TabHl => "v5-tab(hl)",
             Self::V5PlayerB => "v5-player(b)",
             Self::LegacyPlayerB => "legacy-player(b)",
+            Self::PlayerSingleA => "player-single(a)",
             Self::None => "none",
         }
     }
@@ -1314,6 +1319,57 @@ async fn try_play_route(
                     .await
                     .map_err(|e| format!("{label} 网络失败: {e}"))?
             }
+            PlayRoute::PlayerSingleA => {
+                // 红果 player 签名族单集 GET 回退：x-argus 的 install_id 必须为空串 ""，x-ss-stub 为空串
+                let ticket = now_ms();
+                let ts = ticket / 1000;
+                let query = python_url_encode(&[
+                    ("aid", "8662".into()),
+                    ("app_name", "novelread".into()),
+                    ("version_code", "74332".into()),
+                    ("version_name", "7.4.3.32".into()),
+                    ("channel", "vivo_8662_64".into()),
+                    ("device_platform", "android".into()),
+                    ("device_type", "PGT-AN10".into()),
+                    ("os_version", "12".into()),
+                    ("update_version_code", "74332".into()),
+                    ("iid", identity.iid.clone()),
+                    ("cdid", identity.cdid.clone()),
+                    ("device_id", identity.device_id.clone()),
+                    ("video_id", vid.to_string()),
+                    ("video_id_type", "0".into()),
+                    ("device_level", "1".into()),
+                    ("need_all_video_definition", "true".into()),
+                    ("need_mp4_align", "false".into()),
+                    ("use_os_player", "false".into()),
+                    ("video_platform", "1024".into()),
+                    ("source", "0".into()),
+                    ("from_video_id", String::new()),
+                    ("ts", ts.to_string()),
+                    ("_rticket", ticket.to_string()),
+                ]);
+                let argus = sign_argus(&query, "", ts, 8662, &identity.device_id, "")?;
+                let ladon = sign_ladon(ts, 8662);
+                let single_ua = build_app_ua(&profile, "74332", true);
+                let url = format!("{PLAYER_SINGLE_TAB_URL}?{query}");
+                playback_client()
+                    .get(&url)
+                    .header("User-Agent", single_ua)
+                    .header("Accept", "application/json; charset=utf-8,application/x-protobuf")
+                    .header("x-ss-req-ticket", (ts * 1000).to_string())
+                    .header("sdk-version", "2")
+                    .header("x-xs-from-web", "0")
+                    .header("passport-sdk-version", "5051452")
+                    .header("x-ss-dp", "8662")
+                    .header("x-khronos", ts.to_string())
+                    .header("x-ladon", ladon)
+                    .header("x-argus", argus)
+                    .header("x-ss-stub", "")
+                    .header("Content-Type", "application/json; charset=UTF-8")
+                    .send()
+                    .await
+                    .map_err(|e| format!("{label} 网络失败: {e}"))?
+            }
             PlayRoute::LegacyPlayerB => {
                 let payload = serde_json::to_vec(&json!({
                     "biz_param": {
@@ -1513,7 +1569,17 @@ async fn fetch_app_play_url_once(vid: &str, pref: &QualityPref) -> Result<PlayUr
         }
     }
 
-    // Batch 3（仅当所有 V5 线路均失败时触发，旧签名兜底）
+    // Batch 3（仅当所有 V5 线路均失败时触发：先尝试 player 签名族单集 GET 高清回退，再尝试旧签名兜底）
+    match try_play_route(PlayRoute::PlayerSingleA, vid, &identity, pref, &video_ua).await {
+        Ok(res) => return Ok(res),
+        Err(e) => {
+            if e.starts_with("STRICT_QUALITY:") {
+                return Err(e);
+            }
+            all_errs.push(e);
+        }
+    }
+
     match try_play_route(PlayRoute::LegacyPlayerB, vid, &identity, pref, &video_ua).await {
         Ok(res) => return Ok(res),
         Err(e) => {
@@ -1584,6 +1650,63 @@ fn is_better_for_pref(cand: &PlayUrlResponse, cur: &PlayUrlResponse, pref: &Qual
     }
 }
 
+/// 解析 `video_model`：兼容对象、JSON 字符串与 Base64 编码 JSON 字符串。
+fn decode_video_model_value(val: &Value) -> Option<Value> {
+    match val {
+        Value::Object(_) => Some(val.clone()),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let json_str = if trimmed.starts_with('{') {
+                trimmed.to_string()
+            } else {
+                let bytes = BASE64.decode(trimmed).ok()?;
+                String::from_utf8(bytes).ok()?
+            };
+            serde_json::from_str::<Value>(&preserve_large_ids(&json_str))
+                .ok()
+                .filter(|v| v.is_object())
+        }
+        _ => None,
+    }
+}
+
+fn check_model_identity_and_permission(row: &Value, vid: &str) -> Result<(), String> {
+    if let Some(code) = row.get("code").or_else(|| row.get("Code")).and_then(|v| v.as_i64()) {
+        if code != 0 {
+            return Err(format!("业务错误码 {code}"));
+        }
+    }
+    for flag_key in ["can_play", "has_permission"] {
+        if let Some(v) = row.get(flag_key) {
+            let blocked = match v {
+                Value::Bool(false) => true,
+                Value::Number(n) => n.as_i64() == Some(0),
+                Value::String(s) => matches!(s.trim().to_ascii_lowercase().as_str(), "false" | "0"),
+                _ => false,
+            };
+            if blocked {
+                return Err("上游暂未提供本集播放权限".to_string());
+            }
+        }
+    }
+    for id_key in ["vid", "episode_id"] {
+        if let Some(v) = row.get(id_key) {
+            let id_s = match v {
+                Value::String(s) => s.trim().to_string(),
+                Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            };
+            if !id_s.is_empty() && id_s != "0" && !vid.is_empty() && id_s != vid {
+                return Err(format!("分集编号不符 ({id_s} != {vid})"));
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn extract_play_from_outer(outer: &Value, vid: &str, pref: &QualityPref, video_ua: &str) -> Result<Option<PlayUrlResponse>, String> {
     let model_val = outer
         .pointer("/data/video_model")
@@ -1594,14 +1717,17 @@ async fn extract_play_from_outer(outer: &Value, vid: &str, pref: &QualityPref, v
         .or_else(|| outer.pointer("/data/video_data/video_model"))
         .or_else(|| outer.pointer("/data/0/video_model"));
 
-    let model_obj: Option<Value> = match model_val {
-        Some(Value::String(s)) => serde_json::from_str(s).ok(),
-        Some(v) => Some(v.clone()),
-        None => None,
-    };
-    let Some(m) = model_obj else {
+    let Some(m) = model_val.and_then(decode_video_model_value) else {
         return Ok(None);
     };
+    if let Some(data) = outer.get("data").filter(|v| v.is_object()) {
+        if check_model_identity_and_permission(data, vid).is_err() {
+            return Ok(None);
+        }
+    }
+    if check_model_identity_and_permission(&m, vid).is_err() {
+        return Ok(None);
+    }
     let mut last_strict_err: Option<String> = None;
     let mut best = match pick_video_from_model_with_pref(&m, vid, pref) {
         Ok(r) => r,
@@ -1972,29 +2098,44 @@ fn parse_cn_num(raw: &str) -> Option<u32> {
     if let Ok(n) = raw.parse::<u32>() {
         return Some(n);
     }
-    match raw {
-        "一" => Some(1),
-        "二" | "两" => Some(2),
-        "三" => Some(3),
-        "四" => Some(4),
-        "五" => Some(5),
-        "六" => Some(6),
-        "七" => Some(7),
-        "八" => Some(8),
-        "九" => Some(9),
-        "十" => Some(10),
-        "十一" => Some(11),
-        "十二" => Some(12),
-        "十三" => Some(13),
-        "十四" => Some(14),
-        "十五" => Some(15),
-        "十六" => Some(16),
-        "十七" => Some(17),
-        "十八" => Some(18),
-        "十九" => Some(19),
-        "二十" => Some(20),
-        _ => None,
+    let digit = |c: char| -> Option<u32> {
+        match c {
+            '零' => Some(0),
+            '一' => Some(1),
+            '二' | '两' => Some(2),
+            '三' => Some(3),
+            '四' => Some(4),
+            '五' => Some(5),
+            '六' => Some(6),
+            '七' => Some(7),
+            '八' => Some(8),
+            '九' => Some(9),
+            _ => None,
+        }
+    };
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
     }
+    let mut total = 0u32;
+    let mut current = 0u32;
+    for ch in s.chars() {
+        if let Some(d) = digit(ch) {
+            current = d;
+        } else if ch == '十' {
+            let mul = if current == 0 { 1 } else { current };
+            total += mul * 10;
+            current = 0;
+        } else if ch == '百' {
+            let mul = if current == 0 { 1 } else { current };
+            total += mul * 100;
+            current = 0;
+        } else {
+            return None;
+        }
+    }
+    let val = total + current;
+    if val > 0 { Some(val) } else { None }
 }
 
 fn parse_season_num(title: &str) -> u32 {
@@ -2301,12 +2442,65 @@ async fn fetch_album_detail_episodes(
     Err("未获取到合集分集列表".to_string())
 }
 
-/// 获取同一剧集的多季列表：优先调用 `/reading/bookapi/plan/`，未命中时回退搜索核心剧名匹配。
+fn seasons_union_cache() -> &'static std::sync::RwLock<std::collections::HashMap<String, Vec<SeasonItem>>> {
+    static CACHE: OnceLock<std::sync::RwLock<std::collections::HashMap<String, Vec<SeasonItem>>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
+}
+
+fn merge_season_item(map: &mut std::collections::HashMap<String, SeasonItem>, item: SeasonItem) {
+    if item.series_id.is_empty() || item.series_id == "0" {
+        return;
+    }
+    if let Some(existing) = map.get_mut(&item.series_id) {
+        if existing.cover.is_empty() && !item.cover.is_empty() {
+            existing.cover = item.cover;
+        }
+        if existing.episode_count == 0 && item.episode_count > 0 {
+            existing.episode_count = item.episode_count;
+            existing.upcoming = item.upcoming;
+        }
+        if existing.season_index == 0 && item.season_index > 0 {
+            existing.season_index = item.season_index;
+            existing.label = format!("第 {} 季", item.season_index);
+        }
+        if existing.series_title.trim().is_empty() && !item.series_title.trim().is_empty() {
+            existing.series_title = item.series_title;
+        }
+        if !existing.upcoming && item.upcoming {
+            // 保留已上线状态，避免被残缺条目误覆盖为待上线
+        } else if existing.episode_count == 0 && !item.upcoming {
+            existing.upcoming = false;
+        }
+    } else {
+        map.insert(item.series_id.clone(), item);
+    }
+}
+
+fn has_season_gap(items: &[SeasonItem]) -> bool {
+    let mut indices = std::collections::HashSet::new();
+    let mut max_idx = 0u32;
+    for s in items {
+        if s.season_index > 0 {
+            indices.insert(s.season_index);
+            if s.season_index > max_idx {
+                max_idx = s.season_index;
+            }
+        }
+    }
+    max_idx >= 3 && indices.len() < max_idx as usize
+}
+
+/// 获取同一剧集的多季列表：并集合并 `/reading/bookapi/plan/`、搜索与联想结果及会话缓存，避免切换指纹导致缺季。
 pub async fn fetch_series_seasons(series_id: &str, series_title: &str) -> Result<Vec<SeasonItem>, String> {
     let sid = series_id.trim();
     if sid.is_empty() || sid.starts_with("xifan:") || sid.starts_with("hema:") {
         return Ok(Vec::new());
     }
+    let mut merged_map: std::collections::HashMap<String, SeasonItem> =
+        std::collections::HashMap::new();
+    let mut plan_count = 0usize;
+
     if let Ok(identity) = get_device_identity().await {
         let plan_params = vec![("series_id", sid.to_string())];
         let plan_text: Option<String> = if let Ok(signed_v5) = crate::app_search::signed_v5_read_request(
@@ -2438,85 +2632,194 @@ pub async fn fetch_series_seasons(series_id: &str, series_title: &str) -> Result
                         }
                     }
                 }
-                if seasons.len() > 1 {
-                    finalize_season_labels(&mut seasons, false);
-                    if seasons.len() > 1 {
-                        return Ok(seasons);
-                    }
+                for s in seasons {
+                    plan_count += 1;
+                    merge_season_item(&mut merged_map, s);
                 }
             }
         }
     }
 
-    // 回退：使用核心剧名搜索匹配同系列多季
+    // 并集合并：无论 plan/ 是否命中多季，继续通过核心剧名搜索与联想词补全（避免切换指纹后 plan/ 仅返残缺子集）
     let base = core_title(series_title);
     let base_key = norm_title_key(&base);
-    if base.chars().count() < 2 || base_key.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut matched = Vec::new();
-    let collect_items = |items: Vec<DramaItem>,
-                         seen: &mut std::collections::HashSet<String>,
-                         matched: &mut Vec<SeasonItem>| {
-        for item in items {
-            if norm_title_key(&item.series_title) != base_key {
-                continue;
+    if base.chars().count() >= 2 && !base_key.is_empty() {
+        let collect_items = |items: Vec<DramaItem>,
+                             map: &mut std::collections::HashMap<String, SeasonItem>|
+         -> usize {
+            let mut added = 0usize;
+            for item in items {
+                if norm_title_key(&item.series_title) != base_key {
+                    continue;
+                }
+                let existed = map.contains_key(&item.series_id);
+                let s_idx = parse_season_num(&item.series_title);
+                merge_season_item(
+                    map,
+                    SeasonItem {
+                        current: item.series_id == sid,
+                        upcoming: item.episode_count == 0,
+                        label: if s_idx > 0 {
+                            format!("第 {s_idx} 季")
+                        } else {
+                            item.series_title.clone()
+                        },
+                        series_id: item.series_id,
+                        series_title: item.series_title,
+                        season_index: s_idx,
+                        episode_count: item.episode_count,
+                        cover: item.cover,
+                    },
+                );
+                if !existed {
+                    added += 1;
+                }
             }
-            if !seen.insert(item.series_id.clone()) {
-                continue;
-            }
-            let s_idx = parse_season_num(&item.series_title);
-            matched.push(SeasonItem {
-                current: item.series_id == sid,
-                upcoming: item.episode_count == 0,
-                label: format!("第 {s_idx} 季"),
-                series_id: item.series_id,
-                series_title: item.series_title,
-                season_index: s_idx,
-                episode_count: item.episode_count,
-                cover: item.cover,
-            });
+            added
+        };
+
+        // 1. 并发拉取搜索第 1 页与联想词（联想词常直接包含带精确 series_id 的季条目）
+        let (first_sr_res, suggest_res) = tokio::join!(
+            crate::app_search::search_app(&base, 1, None),
+            crate::app_search::fetch_search_suggest(&base)
+        );
+
+        let mut next_page_state: Option<(bool, Option<crate::app_search::SearchCursor>)> = None;
+        if let Ok(sr) = first_sr_res {
+            collect_items(sr.results, &mut merged_map);
+            next_page_state = Some((sr.has_more, sr.cursor));
         }
-    };
 
-    if let Ok(sr) = crate::app_search::search_app(&base, 1, None).await {
-        collect_items(sr.results, &mut seen, &mut matched);
-    }
+        if let Ok(sug) = suggest_res {
+            for item in sug.items {
+                if item.kind != "series" || item.series_id.is_empty() {
+                    continue;
+                }
+                if norm_title_key(&item.text) != base_key {
+                    continue;
+                }
+                let s_idx = parse_season_num(&item.text);
+                merge_season_item(
+                    &mut merged_map,
+                    SeasonItem {
+                        current: item.series_id == sid,
+                        upcoming: false,
+                        label: if s_idx > 0 {
+                            format!("第 {s_idx} 季")
+                        } else {
+                            item.text.clone()
+                        },
+                        series_id: item.series_id,
+                        series_title: item.text,
+                        season_index: s_idx,
+                        episode_count: 0,
+                        cover: item.cover,
+                    },
+                );
+            }
+        }
 
-    // 子句兜底：完整标题未召回多季时，尝试用首个分句再检索一次
-    if matched.len() <= 1 {
-        let clause = base
-            .split(|c| matches!(c, '，' | ',' | '：' | ':' | '·' | '—' | '-'))
-            .next()
-            .unwrap_or("")
-            .trim();
-        if clause.chars().count() >= 4 && clause != base {
-            if let Ok(sr) = crate::app_search::search_app(clause, 1, None).await {
-                collect_items(sr.results, &mut seen, &mut matched);
+        // 2. 若 plan/ 未命中、条目仍偏少或存在季号断层，继续自动翻页（最多到第 5 页，连续 2 页无新增才停止）
+        let cur_snapshot: Vec<SeasonItem> = merged_map.values().cloned().collect();
+        let need_more_pages = plan_count == 0
+            || merged_map.len() <= 2
+            || has_season_gap(&cur_snapshot);
+        if need_more_pages {
+            if let Some((mut has_more, mut cursor)) = next_page_state {
+                let mut empty_pages = 0u32;
+                for page in 2..=5u32 {
+                    if !has_more {
+                        break;
+                    }
+                    let Ok(next_sr) = crate::app_search::search_app(&base, page, cursor.clone()).await else {
+                        break;
+                    };
+                    let added = collect_items(next_sr.results, &mut merged_map);
+                    has_more = next_sr.has_more;
+                    cursor = next_sr.cursor;
+                    if added == 0 {
+                        empty_pages += 1;
+                        if empty_pages >= 2 {
+                            break;
+                        }
+                    } else {
+                        empty_pages = 0;
+                    }
+                }
+            }
+        }
+
+        // 3. 子句兜底：合并后仍少于 2 季或存在断层时，尝试用首个分句再检索第 1 页补齐
+        let after_pages: Vec<SeasonItem> = merged_map.values().cloned().collect();
+        if merged_map.len() <= 1 || has_season_gap(&after_pages) {
+            let clause = base
+                .split(|c| matches!(c, '，' | ',' | '：' | ':' | '·' | '—' | '-'))
+                .next()
+                .unwrap_or("")
+                .trim();
+            if clause.chars().count() >= 4 && clause != base {
+                if let Ok(sr) = crate::app_search::search_app(clause, 1, None).await {
+                    collect_items(sr.results, &mut merged_map);
+                }
             }
         }
     }
 
-    // 若搜索结果命中了其他季但漏掉了当前剧集，补回当前季避免缺失
-    if !matched.is_empty() && seen.insert(sid.to_string()) {
+    // 与会话级并集缓存合并，避免用户在单次运行中切换指纹后已发现的季消失
+    if !base_key.is_empty() {
+        if let Ok(cache) = seasons_union_cache().read() {
+            if let Some(prev_list) = cache.get(&base_key) {
+                for s in prev_list {
+                    merge_season_item(&mut merged_map, s.clone());
+                }
+            }
+        }
+    }
+
+    // 若结果命中了其他季但漏掉了当前剧集，补回当前季避免缺失
+    if !merged_map.is_empty() && !merged_map.contains_key(sid) {
         let s_idx = parse_season_num(series_title);
-        matched.push(SeasonItem {
-            current: true,
-            upcoming: false,
-            label: format!("第 {s_idx} 季"),
-            series_id: sid.to_string(),
-            series_title: series_title.trim().to_string(),
-            season_index: s_idx,
-            episode_count: 0,
-            cover: String::new(),
-        });
+        merge_season_item(
+            &mut merged_map,
+            SeasonItem {
+                current: true,
+                upcoming: false,
+                label: if s_idx > 0 {
+                    format!("第 {s_idx} 季")
+                } else {
+                    series_title.trim().to_string()
+                },
+                series_id: sid.to_string(),
+                series_title: series_title.trim().to_string(),
+                season_index: s_idx,
+                episode_count: 0,
+                cover: String::new(),
+            },
+        );
+    }
+
+    let mut matched: Vec<SeasonItem> = merged_map
+        .into_values()
+        .map(|mut s| {
+            s.current = s.series_id == sid;
+            s
+        })
+        .collect();
+
+    if !base_key.is_empty() && matched.len() > 1 {
+        if let Ok(mut cache) = seasons_union_cache().write() {
+            if cache.len() >= 120 && !cache.contains_key(&base_key) {
+                cache.clear();
+            }
+            cache.insert(base_key.clone(), matched.clone());
+        }
     }
 
     if matched.len() <= 1 {
         return Ok(Vec::new());
     }
-    finalize_season_labels(&mut matched, true);
+    let require_distinct = plan_count == 0;
+    finalize_season_labels(&mut matched, require_distinct);
     if matched.len() <= 1 {
         return Ok(Vec::new());
     }
@@ -2840,6 +3143,77 @@ fn parse_subscribe_calendar_item(entry: &Value, fallback_date: &str) -> Option<N
     })
 }
 
+/// 提取日历条目在当日的上线分钟数（0..1440），无法识别时返回 `u32::MAX` 排至同组末尾。
+fn extract_release_sort_minutes(item: &NewReleaseItem, raw_entry: Option<&Value>) -> u32 {
+    if let Some(entry) = raw_entry {
+        let sub = entry.get("subscribe_data");
+        for ts_val in [
+            entry.get("online_time"),
+            entry.get("release_time"),
+            entry.get("publish_time"),
+            sub.and_then(|s| s.get("online_time")),
+            sub.and_then(|s| s.get("release_time")),
+            sub.and_then(|s| s.get("publish_time")),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let ts_opt = ts_val
+                .as_u64()
+                .or_else(|| ts_val.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
+            if let Some(raw_ts) = ts_opt {
+                let secs = if raw_ts > 1_000_000_000_000 {
+                    raw_ts / 1000
+                } else {
+                    raw_ts
+                };
+                if secs > 86_400 {
+                    let cst_secs = secs.saturating_add(8 * 3600);
+                    return ((cst_secs % 86_400) / 60) as u32;
+                }
+            }
+        }
+    }
+    let hay = format!("{} {}", item.expected_text, item.episode_label);
+    if let Some(pos) = hay.find(':') {
+        if pos >= 1 && pos + 2 < hay.len() {
+            let bytes = hay.as_bytes();
+            let h_start = if pos >= 2 && bytes[pos - 2].is_ascii_digit() {
+                pos - 2
+            } else {
+                pos - 1
+            };
+            if bytes[pos - 1].is_ascii_digit()
+                && bytes[pos + 1].is_ascii_digit()
+                && bytes[pos + 2].is_ascii_digit()
+            {
+                if let (Ok(hh), Ok(mm)) = (
+                    hay[h_start..pos].parse::<u32>(),
+                    hay[pos + 1..pos + 3].parse::<u32>(),
+                ) {
+                    if hh < 24 && mm < 60 {
+                        return hh * 60 + mm;
+                    }
+                }
+            }
+        }
+    }
+    u32::MAX
+}
+
+fn sort_calendar_items(items: &mut Vec<(NewReleaseItem, u32)>) {
+    items.sort_by(|(a, a_min), (b, b_min)| {
+        let a_group = if a.online { 0u8 } else { 1u8 };
+        let b_group = if b.online { 0u8 } else { 1u8 };
+        (a_group, *a_min, a.series_title.as_str(), a.series_id.as_str()).cmp(&(
+            b_group,
+            *b_min,
+            b.series_title.as_str(),
+            b.series_id.as_str(),
+        ))
+    });
+}
+
 async fn fetch_official_subscribe_calendar(
     target_date: &str,
 ) -> Result<(Vec<String>, String, Vec<NewReleaseItem>), String> {
@@ -2847,15 +3221,18 @@ async fn fetch_official_subscribe_calendar(
     let compact_date: String = target_date.chars().filter(|c| c.is_ascii_digit()).collect();
     let mut dates: Vec<String> = Vec::new();
     let mut default_date = target_date.to_string();
-    let mut items: Vec<NewReleaseItem> = Vec::new();
+    let mut items_with_sort: Vec<(NewReleaseItem, u32)> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     let mut offset: u64 = 0;
     let mut sub_offset: Option<u64> = None;
     let mut session_id = String::new();
 
-    // 单日最多连续翻页 5 页（覆盖未来/历史完整排期，防止上游仅返回首屏 24 条）
-    for page_idx in 0..5usize {
+    // 单日最多连续翻页 25 页（上限 600 条，完整拉齐当日已上线与待上线排期，防止滚到底跳数）
+    for page_idx in 0..25usize {
+        if items_with_sort.len() >= 600 {
+            break;
+        }
         let mut params: Vec<(&str, String)> = vec![
             ("tab_type", "5".into()),
             ("tab_style", "2".into()),
@@ -2936,7 +3313,8 @@ async fn fetch_official_subscribe_calendar(
             for entry in raw_items {
                 if let Some(item) = parse_subscribe_calendar_item(entry, &fallback_d) {
                     if seen.insert(item.series_id.clone()) {
-                        items.push(item);
+                        let sort_min = extract_release_sort_minutes(&item, Some(entry));
+                        items_with_sort.push((item, sort_min));
                     }
                 }
             }
@@ -2969,9 +3347,11 @@ async fn fetch_official_subscribe_calendar(
         sub_offset = next_sub;
     }
 
-    if dates.is_empty() && items.is_empty() {
+    if dates.is_empty() && items_with_sort.is_empty() {
         return Err("官方上新日历未返回排期".to_string());
     }
+    sort_calendar_items(&mut items_with_sort);
+    let items: Vec<NewReleaseItem> = items_with_sort.into_iter().map(|(it, _)| it).collect();
     Ok((dates, default_date, items))
 }
 
@@ -3496,5 +3876,158 @@ mod tests {
                 res.codec
             );
         }
+    }
+
+    #[test]
+    fn test_merge_season_item_and_gap_detection() {
+        let mut map = std::collections::HashMap::new();
+        merge_season_item(
+            &mut map,
+            SeasonItem {
+                series_id: "101".to_string(),
+                series_title: "测试剧".to_string(),
+                season_index: 0,
+                episode_count: 0,
+                cover: String::new(),
+                label: "测试剧".to_string(),
+                current: false,
+                upcoming: true,
+            },
+        );
+        merge_season_item(
+            &mut map,
+            SeasonItem {
+                series_id: "101".to_string(),
+                series_title: "测试剧第1季".to_string(),
+                season_index: 1,
+                episode_count: 80,
+                cover: "https://example.com/1.jpg".to_string(),
+                label: "第 1 季".to_string(),
+                current: true,
+                upcoming: false,
+            },
+        );
+        assert_eq!(map.len(), 1);
+        let merged = map.get("101").unwrap();
+        assert_eq!(merged.season_index, 1);
+        assert_eq!(merged.episode_count, 80);
+        assert_eq!(merged.cover, "https://example.com/1.jpg");
+        assert!(!merged.upcoming);
+
+        // 1、2、7 季存在断层
+        let gapped = vec![
+            SeasonItem {
+                series_id: "1".into(),
+                series_title: "剧1".into(),
+                season_index: 1,
+                episode_count: 10,
+                cover: String::new(),
+                label: "第 1 季".into(),
+                current: false,
+                upcoming: false,
+            },
+            SeasonItem {
+                series_id: "2".into(),
+                series_title: "剧2".into(),
+                season_index: 2,
+                episode_count: 10,
+                cover: String::new(),
+                label: "第 2 季".into(),
+                current: false,
+                upcoming: false,
+            },
+            SeasonItem {
+                series_id: "7".into(),
+                series_title: "剧7".into(),
+                season_index: 7,
+                episode_count: 10,
+                cover: String::new(),
+                label: "第 7 季".into(),
+                current: false,
+                upcoming: false,
+            },
+        ];
+        assert!(has_season_gap(&gapped));
+
+        // 1、2、3 季连续无断层
+        let contiguous = vec![
+            SeasonItem {
+                series_id: "1".into(),
+                series_title: "剧1".into(),
+                season_index: 1,
+                episode_count: 10,
+                cover: String::new(),
+                label: "第 1 季".into(),
+                current: false,
+                upcoming: false,
+            },
+            SeasonItem {
+                series_id: "2".into(),
+                series_title: "剧2".into(),
+                season_index: 2,
+                episode_count: 10,
+                cover: String::new(),
+                label: "第 2 季".into(),
+                current: false,
+                upcoming: false,
+            },
+            SeasonItem {
+                series_id: "3".into(),
+                series_title: "剧3".into(),
+                season_index: 3,
+                episode_count: 10,
+                cover: String::new(),
+                label: "第 3 季".into(),
+                current: false,
+                upcoming: false,
+            },
+        ];
+        assert!(!has_season_gap(&contiguous));
+    }
+
+    #[test]
+    fn test_decode_video_model_formats() {
+        let raw_json = r#"{"video_id":"7722839471921581080","video_list":[{"definition":"1080p"}]}"#;
+        let obj_val: Value = serde_json::from_str(raw_json).unwrap();
+        let str_val = Value::String(raw_json.to_string());
+        let b64_val = Value::String(BASE64.encode(raw_json.as_bytes()));
+
+        for v in [obj_val, str_val, b64_val] {
+            let decoded = decode_video_model_value(&v).expect("should decode video_model");
+            assert!(decoded.get("video_list").and_then(|x| x.as_array()).map(|a| a.len()) == Some(1));
+        }
+        assert!(decode_video_model_value(&Value::String("   ".into())).is_none());
+        assert!(decode_video_model_value(&Value::String("not-valid-base64!!!".into())).is_none());
+    }
+
+    #[test]
+    fn test_calendar_sort_by_release_time_asc() {
+        let mk = |id: &str, title: &str, online: bool, expected: &str| {
+            let item = NewReleaseItem {
+                series_id: id.into(),
+                series_title: title.into(),
+                cover: String::new(),
+                episode_count: if online { 60 } else { 0 },
+                episode_label: String::new(),
+                tags: vec![],
+                heat: String::new(),
+                kind: "real".into(),
+                online,
+                expected_text: expected.into(),
+                release_date: "2027-01-02".into(),
+                source: Some("hongguo".into()),
+            };
+            let min = extract_release_sort_minutes(&item, None);
+            (item, min)
+        };
+        let mut rows = vec![
+            mk("3", "晚剧", false, "预计 18:30 上线"),
+            mk("2", "中午已上", true, "12:00 已上线"),
+            mk("1", "早间已上", true, "08:05 已上线"),
+            mk("4", "上午待上", false, "预计 09:15 上线"),
+        ];
+        sort_calendar_items(&mut rows);
+        let ids: Vec<&str> = rows.iter().map(|(x, _)| x.series_id.as_str()).collect();
+        assert_eq!(ids, vec!["1", "2", "4", "3"]);
     }
 }

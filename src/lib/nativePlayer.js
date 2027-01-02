@@ -95,6 +95,67 @@ export function getAndroidScreenBrightness() {
   }
 }
 
+export function getAndroidMediaVolume() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const fn = window.HongguoNativePlayer?.getMediaVolume;
+    if (typeof fn !== 'function') return null;
+    const raw = Number(fn.call(window.HongguoNativePlayer));
+    if (Number.isFinite(raw) && raw >= 0 && raw <= 1) return raw;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function setAndroidMediaVolume(level) {
+  if (typeof window === 'undefined') return false;
+  try {
+    const fn = window.HongguoNativePlayer?.setMediaVolume;
+    if (typeof fn !== 'function') return false;
+    fn.call(window.HongguoNativePlayer, Number(level));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function requestAndroidAudioFocus() {
+  if (typeof window === 'undefined') return false;
+  try {
+    const fn = window.HongguoNativePlayer?.requestAudioFocus;
+    if (typeof fn !== 'function') return false;
+    return Boolean(fn.call(window.HongguoNativePlayer));
+  } catch {
+    return false;
+  }
+}
+
+export function setAndroidKeepScreenOn(enabled) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.HongguoNativePlayer?.setKeepScreenOn?.(Boolean(enabled));
+  } catch {}
+}
+
+export function setAndroidOrientation(mode = 'auto') {
+  if (typeof window === 'undefined') return;
+  try {
+    window.HongguoNativePlayer?.setScreenOrientation?.(String(mode || 'auto'));
+  } catch {}
+}
+
+export function installAndroidApk(apkPath) {
+  if (typeof window === 'undefined' || !apkPath) return 'error:不支持当前环境';
+  try {
+    const fn = window.HongguoNativePlayer?.installApk;
+    if (typeof fn !== 'function') return 'error:当前版本不支持应用内安装，请手动下载';
+    return String(fn.call(window.HongguoNativePlayer, String(apkPath)) || 'ok');
+  } catch (err) {
+    return `error:${err?.message || err}`;
+  }
+}
+
 export function openNativePlayer({
   url,
   title = '',
@@ -105,23 +166,43 @@ export function openNativePlayer({
   hasPrev = false,
   hasNext = false,
   hideControls = true,
+  landscape = false,
 }) {
   if (!isNativePlayerAvailable() || !url) return false;
+  const posMs = Math.max(0, Math.floor((Number(startTime) || 0) * 1000));
+  const safeSpeed = Math.min(3, Math.max(0.75, Number(speed) || 1));
+  const safeFit = fitMode === 'cover' ? 'cover' : 'contain';
   try {
     window.HongguoNativePlayer.play(
       String(url),
       String(title || ''),
       String(subtitle || ''),
-      Math.max(0, Math.floor((Number(startTime) || 0) * 1000)),
-      Math.min(3, Math.max(0.75, Number(speed) || 1)),
-      fitMode === 'cover' ? 'cover' : 'contain',
+      posMs,
+      safeSpeed,
+      safeFit,
       Boolean(hasPrev),
       Boolean(hasNext),
-      Boolean(hideControls)
+      Boolean(hideControls),
+      Boolean(landscape)
     );
     return true;
   } catch {
-    return false;
+    try {
+      window.HongguoNativePlayer.play(
+        String(url),
+        String(title || ''),
+        String(subtitle || ''),
+        posMs,
+        safeSpeed,
+        safeFit,
+        Boolean(hasPrev),
+        Boolean(hasNext),
+        Boolean(hideControls)
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 

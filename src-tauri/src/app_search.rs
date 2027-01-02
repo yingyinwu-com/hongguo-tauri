@@ -1663,27 +1663,13 @@ fn extract_search_results_from_cells(cells: &[Value]) -> Vec<super::hongguo::Dra
     let mut results = Vec::new();
     for cell in cells {
         if let Some(videos) = cell.get("video_data").and_then(|v| v.as_array()) {
-            let video = videos.iter().find(|item| {
-                let ct = item.get("content_type").and_then(|v| v.as_i64()).unwrap_or(1004);
-                if ct == 1003 {
-                    let ep = item
-                        .pointer("/album_info/episode_cnt")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
-                    ep > 0
-                } else {
-                    (ct == 1004 || ct == 1007)
-                        && (item.get("series_id").is_some()
-                            || item.pointer("/video_detail/series_id").is_some())
-                }
-            });
-            if let Some(v) = video {
-                if let Some(item) = extract_drama_item_from_video(
-                    v,
-                    cell.pointer("/search_high_light/title/text").and_then(|v| v.as_str()),
-                    cell.get("cell_name").and_then(|v| v.as_str()),
-                    &mut seen,
-                ) {
+            let highlight = cell
+                .pointer("/search_high_light/title/text")
+                .and_then(|v| v.as_str());
+            let cell_name = cell.get("cell_name").and_then(|v| v.as_str());
+            for v in videos {
+                if let Some(item) = extract_drama_item_from_video(v, highlight, cell_name, &mut seen)
+                {
                     results.push(item);
                 }
             }
@@ -1808,17 +1794,12 @@ async fn send_signed_get_json(signed: &SignedRequest) -> Result<Value, String> {
         .map_err(|e| format!("解析 App JSON 失败: {e}"))
 }
 
-pub async fn search_app(
-    keyword: &str,
-    page: u32,
+async fn search_app_single_page(
+    kw: &str,
+    pg: u32,
     cursor: Option<SearchCursor>,
+    identity: &DeviceIdentity,
 ) -> Result<super::hongguo::SearchResponse, String> {
-    let kw = keyword.trim();
-    if kw.is_empty() {
-        return Err("请输入搜索关键词".to_string());
-    }
-    let pg = page.clamp(1, 50);
-    let identity = get_device_identity().await?;
     let profile = identity.profile;
     let offset = cursor
         .as_ref()
@@ -1849,7 +1830,7 @@ pub async fn search_app(
         "api5-normal-lq.fqnovel.com",
         "/reading/bookapi/search/tab/v",
         &search_params,
-        &identity,
+        identity,
     ) {
         if let Ok(v5_payload) = send_signed_get_json(&signed_v5).await {
             let code_ok = v5_payload.get("code").and_then(|v| v.as_i64()).unwrap_or(0) == 0;
@@ -1989,6 +1970,37 @@ pub async fn search_app(
         has_more,
         cursor: Some(next_cursor),
     })
+}
+
+pub async fn search_app(
+    keyword: &str,
+    page: u32,
+    cursor: Option<SearchCursor>,
+) -> Result<super::hongguo::SearchResponse, String> {
+    let kw = keyword.trim();
+    if kw.is_empty() {
+        return Err("请输入搜索关键词".to_string());
+    }
+    let pg = page.clamp(1, 50);
+    let is_first_page = pg == 1 && cursor.is_none();
+    let identity = get_device_identity().await?;
+    let mut resp = search_app_single_page(kw, pg, cursor, &identity).await?;
+
+    // 综合页签第 1 页常因系列折叠/小说卡只吐出 4~5 条剧集，自动补拉第 2 页提升多季剧首屏召回率
+    if is_first_page && resp.has_more && resp.results.len() < 12 {
+        if let Ok(page2) = search_app_single_page(kw, 2, resp.cursor.clone(), &identity).await {
+            let mut seen: HashSet<String> = resp.results.iter().map(|r| r.series_id.clone()).collect();
+            for item in page2.results {
+                if seen.insert(item.series_id.clone()) {
+                    resp.results.push(item);
+                }
+            }
+            resp.has_more = page2.has_more;
+            resp.cursor = page2.cursor;
+        }
+    }
+
+    Ok(resp)
 }
 
 fn parse_search_suggestions(payload: &Value) -> Vec<super::hongguo::SearchSuggestItem> {
@@ -2557,5 +2569,51 @@ mod tests {
         let items2 = parse_search_suggestions(&payload_plain);
         assert_eq!(items2.len(), 2);
         assert_eq!(items2[1].text, "公路求生榜一第五季");
+    }
+
+    #[test]
+    fn test_extract_search_results_reads_all_videos_in_same_cell() {
+        let cells = vec![json!({
+            "show_type": 369,
+            "video_data": [
+                {
+                    "series_id": "7675661582424083480",
+                    "title": "国师定大明",
+                    "content_type": 1004,
+                    "episode_cnt": 128
+                },
+                {
+                    "series_id": "7681926723696331801",
+                    "title": "国师定大明第二季",
+                    "content_type": 1004,
+                    "episode_cnt": 66
+                }
+            ]
+        })];
+        let results = extract_search_results_from_cells(&cells);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].series_title, "国师定大明");
+        assert_eq!(results[1].series_title, "国师定大明第二季");
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn verify_guoshidingdaming_live() {
+        let sr = search_app("国师定大明", 1, None).await.expect("search_app failed");
+        println!("search_app page1 merged: {} items, has_more={}", sr.results.len(), sr.has_more);
+        let matched: Vec<_> = sr.results.iter().filter(|r| r.series_title.contains("国师定大明")).collect();
+        println!("search_app matched 国师定大明: {} items", matched.len());
+        for r in &matched {
+            println!("  sr: sid={} title={:?} ep={}", r.series_id, r.series_title, r.episode_count);
+        }
+
+        let seasons = crate::app_playback::fetch_series_seasons("7722839471921581080", "国师定大明第十二季")
+            .await
+            .expect("fetch_series_seasons failed");
+        println!("fetch_series_seasons returned {} seasons:", seasons.len());
+        for s in &seasons {
+            println!("  s{}: label={:?} sid={} title={:?} ep={} current={}", s.season_index, s.label, s.series_id, s.series_title, s.episode_count, s.current);
+        }
+        assert!(seasons.len() >= 12, "expected >= 12 seasons, got {}", seasons.len());
     }
 }

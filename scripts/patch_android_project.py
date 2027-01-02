@@ -69,6 +69,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -100,8 +101,11 @@ class NativePlayerActivity : AppCompatActivity() {
     private var videoHeight: Int = 9
     private var hideControlsInitially: Boolean = true
     private var initialHideDone: Boolean = false
+    private var audioRecoveryCount: Int = 0
+    private var audioRecoverRunnable: Runnable? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val autoHideRunnable = Runnable { hideAllControls() }
+    private val resetAudioRecoveryRunnable = Runnable { audioRecoveryCount = 0 }
     private val speeds = floatArrayOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f)
 
     private fun detectAndroidTv(): Boolean {
@@ -129,9 +133,12 @@ class NativePlayerActivity : AppCompatActivity() {
         isTvDevice = intent.getBooleanExtra(EXTRA_IS_TV, false) || detectAndroidTv()
         hideControlsInitially = intent.getBooleanExtra(EXTRA_HIDE_CONTROLS, true)
 
-        if (isTvDevice) {
+        val wantLandscape = intent.getBooleanExtra(EXTRA_LANDSCAPE, false)
+        if (isTvDevice || wantLandscape) {
             isLandscape = true
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            isLandscape = true
         }
 
         if (currentUrl.isBlank()) {
@@ -228,7 +235,7 @@ class NativePlayerActivity : AppCompatActivity() {
                             "volume" -> {
                                 val range = (v.height * 0.65f).coerceAtLeast(dp(180).toFloat())
                                 val ratio = (startVolume.toFloat() / maxVolume.toFloat() - dy / range).coerceIn(0f, 1f)
-                                val nextVol = (ratio * maxVolume).toInt().coerceIn(0, maxVolume)
+                                val nextVol = kotlin.math.round(ratio * maxVolume).toInt().coerceIn(0, maxVolume)
                                 try {
                                     audioMgr?.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
                                 } catch (_: Throwable) {
@@ -452,13 +459,13 @@ class NativePlayerActivity : AppCompatActivity() {
                 }
                 bar.addView(pipBtn, spacedParams())
             }
-            val rotateBtn = makePillButton("横屏").apply {
+            val rotateBtn = makePillButton(if (isLandscape) "竖屏" else "横屏").apply {
                 setOnClickListener {
                     isLandscape = !isLandscape
                     requestedOrientation = if (isLandscape) {
                         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     } else {
-                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                     }
                     text = if (isLandscape) "竖屏" else "横屏"
                 }
@@ -531,12 +538,17 @@ class NativePlayerActivity : AppCompatActivity() {
 
         val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
 
-        val exo = ExoPlayer.Builder(this)
+        val renderersFactory = DefaultRenderersFactory(this).apply {
+            setEnableDecoderFallback(true)
+        }
+
+        val exo = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        exo.volume = 1.0f
 
         exo.addListener(object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -546,11 +558,28 @@ class NativePlayerActivity : AppCompatActivity() {
                 }
             }
 
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                    exo.volume = 1.0f
+                    if (exo.playWhenReady && exo.playbackState == Player.STATE_READY && !exo.isPlaying) {
+                        exo.play()
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying && exo.volume < 0.99f) {
+                    exo.volume = 1.0f
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
                     Player.STATE_BUFFERING -> loadingView.visibility = View.VISIBLE
                     Player.STATE_READY -> {
                         loadingView.visibility = View.GONE
+                        mainHandler.removeCallbacks(resetAudioRecoveryRunnable)
+                        mainHandler.postDelayed(resetAudioRecoveryRunnable, 5000L)
                         if (hideControlsInitially && !initialHideDone) {
                             initialHideDone = true
                             hideAllControls()
@@ -562,6 +591,36 @@ class NativePlayerActivity : AppCompatActivity() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val isRecoverableAudioOrDecoderError =
+                    error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+                if (isRecoverableAudioOrDecoderError && audioRecoveryCount < 2 && !resultSent && !isFinishing) {
+                    audioRecoveryCount += 1
+                    val resumePos = (player?.currentPosition ?: 0L).coerceAtLeast(0L)
+                    mainHandler.removeCallbacks(resetAudioRecoveryRunnable)
+                    audioRecoverRunnable?.let { mainHandler.removeCallbacks(it) }
+                    try {
+                        playerView.player = null
+                        player?.playWhenReady = false
+                        player?.volume = 0f
+                        player?.stop()
+                        player?.clearMediaItems()
+                        player?.release()
+                    } catch (_: Throwable) {
+                    } finally {
+                        player = null
+                    }
+                    Toast.makeText(this@NativePlayerActivity, "音频通道已自动恢复", Toast.LENGTH_SHORT).show()
+                    val recoverTask = Runnable {
+                        if (!resultSent && !isFinishing && !isDestroyed) {
+                            initPlayer(currentUrl, resumePos)
+                        }
+                    }
+                    audioRecoverRunnable = recoverTask
+                    mainHandler.postDelayed(recoverTask, 220L)
+                    return
+                }
                 loadingView.visibility = View.GONE
                 val parsed = Uri.parse(currentUrl)
                 val safeSrc = "${parsed.scheme ?: "?"}://${parsed.authority ?: "?"}${parsed.path ?: ""}"
@@ -674,11 +733,18 @@ class NativePlayerActivity : AppCompatActivity() {
     private fun finishWithAction(action: String, errorMsg: String = "") {
         if (resultSent) return
         resultSent = true
+        mainHandler.removeCallbacks(autoHideRunnable)
+        mainHandler.removeCallbacks(hideGestureHudRunnable)
+        mainHandler.removeCallbacks(resetAudioRecoveryRunnable)
+        audioRecoverRunnable?.let { mainHandler.removeCallbacks(it) }
+        audioRecoverRunnable = null
         val posMs = player?.currentPosition ?: 0L
         val durMs = (player?.duration ?: 0L).coerceAtLeast(0L)
         // 立即停止并释放播放器与底层流连接，避免返回列表后占用解码器或本地代理连接
         try {
             playerView.player = null
+            player?.playWhenReady = false
+            player?.volume = 0f
             player?.stop()
             player?.clearMediaItems()
             player?.release()
@@ -692,6 +758,7 @@ class NativePlayerActivity : AppCompatActivity() {
             putExtra(EXTRA_DURATION_MS, durMs)
             putExtra(EXTRA_SPEED, currentSpeed)
             putExtra(EXTRA_FIT_MODE, fitMode)
+            putExtra(EXTRA_LANDSCAPE, isLandscape)
             putExtra(EXTRA_ERROR, errorMsg)
         }
         setResult(Activity.RESULT_OK, data)
@@ -793,6 +860,7 @@ class NativePlayerActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        player?.volume = 1.0f
         if (!(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode)) {
             hideSystemBars()
         }
@@ -829,9 +897,21 @@ class NativePlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(autoHideRunnable)
+        mainHandler.removeCallbacks(hideGestureHudRunnable)
+        mainHandler.removeCallbacks(resetAudioRecoveryRunnable)
+        audioRecoverRunnable?.let { mainHandler.removeCallbacks(it) }
+        audioRecoverRunnable = null
         super.onDestroy()
-        player?.release()
-        player = null
+        try {
+            playerView.player = null
+            player?.playWhenReady = false
+            player?.volume = 0f
+            player?.stop()
+            player?.release()
+        } catch (_: Throwable) {
+        } finally {
+            player = null
+        }
     }
 
     private fun dp(value: Int): Int {
@@ -853,6 +933,7 @@ class NativePlayerActivity : AppCompatActivity() {
         const val EXTRA_HAS_NEXT = "has_next"
         const val EXTRA_IS_TV = "is_tv"
         const val EXTRA_HIDE_CONTROLS = "hide_controls"
+        const val EXTRA_LANDSCAPE = "landscape"
 
         const val EXTRA_ACTION = "result_action"
         const val EXTRA_POSITION_MS = "result_position_ms"
@@ -992,17 +1073,26 @@ MAIN_ACTIVITY_TEMPLATE = """package __PACKAGE__
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.Settings
 import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.File
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
@@ -1012,8 +1102,11 @@ class MainActivity : TauriActivity() {
     @Volatile
     private var lastResultJson: String = ""
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var webAudioFocusRequest: AudioFocusRequest? = null
     @Volatile
     private var immersiveFullscreen: Boolean = false
+    @Volatile
+    private var keepScreenOn: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1048,6 +1141,129 @@ class MainActivity : TauriActivity() {
                 }
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    fun setKeepScreenOn(enabled: Boolean) {
+        keepScreenOn = enabled
+        runOnUiThread {
+            try {
+                if (enabled || immersiveFullscreen) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun getMediaVolume(): Float {
+        return try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return -1f
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxVol)
+            curVol.toFloat() / maxVol.toFloat()
+        } catch (_: Throwable) {
+            -1f
+        }
+    }
+
+    fun setMediaVolume(level: Float) {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val nextVol = kotlin.math.round(level.coerceIn(0f, 1f) * maxVol).toInt().coerceIn(0, maxVol)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun requestAudioFocus(): Boolean {
+        return try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = webAudioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener { }
+                    .build()
+                    .also { webAudioFocusRequest = it }
+                am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN) ==
+                    AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun abandonWebAudioFocus() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                webAudioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun setScreenOrientation(mode: String) {
+        runOnUiThread {
+            try {
+                requestedOrientation = when (mode.lowercase()) {
+                    "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun installApk(apkPath: String): String {
+        return try {
+            val src = File(apkPath)
+            if (!src.exists() || src.length() < 1024L) {
+                return "error:安装包文件不存在或已损坏"
+            }
+            val updatesDir = File(cacheDir, "updates")
+            if (!updatesDir.exists()) updatesDir.mkdirs()
+            val target = File(updatesDir, "hongguo-update.apk")
+            if (src.absolutePath != target.absolutePath) {
+                src.copyTo(target, overwrite = true)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                runOnUiThread {
+                    Toast.makeText(this, "请允许安装未知应用，授权后返回再点安装", Toast.LENGTH_LONG).show()
+                }
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(permIntent)
+                return "permission_required"
+            }
+            val uri = FileProvider.getUriForFile(this, "$packageName.updateprovider", target)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(installIntent)
+            "ok"
+        } catch (e: Throwable) {
+            "error:${e.message ?: "无法调起系统安装器"}"
         }
     }
 
@@ -1098,7 +1314,9 @@ class MainActivity : TauriActivity() {
                 )
             } else {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
-                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (!keepScreenOn) {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
                 WindowCompat.setDecorFitsSystemWindows(window, true)
                 val controller = WindowInsetsControllerCompat(window, window.decorView)
                 controller.show(WindowInsetsCompat.Type.systemBars())
@@ -1110,6 +1328,7 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onDestroy() {
+        abandonWebAudioFocus()
         releaseMulticastLock()
         super.onDestroy()
     }
@@ -1128,6 +1347,7 @@ class MainActivity : TauriActivity() {
                 textZoom = 100
                 domStorageEnabled = true
                 javaScriptEnabled = true
+                mediaPlaybackRequiresUserGesture = false
             }
         } catch (_: Throwable) {
         }
@@ -1163,6 +1383,8 @@ class MainActivity : TauriActivity() {
         super.onResume()
         if (immersiveFullscreen || isAndroidTv()) {
             applyImmersiveSystemBars(true)
+        } else if (keepScreenOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         // 从原生全屏播放器返回后，强制恢复 WebView 渲染、定时器与视口布局
         attachedWebView?.post {
@@ -1186,8 +1408,10 @@ class MainActivity : TauriActivity() {
         fitMode: String,
         hasPrev: Boolean,
         hasNext: Boolean,
-        hideControls: Boolean = true
+        hideControls: Boolean = true,
+        landscape: Boolean = false
     ) {
+        abandonWebAudioFocus()
         runOnUiThread {
             val intent = Intent(this, NativePlayerActivity::class.java).apply {
                 putExtra(NativePlayerActivity.EXTRA_URL, url)
@@ -1200,6 +1424,7 @@ class MainActivity : TauriActivity() {
                 putExtra(NativePlayerActivity.EXTRA_HAS_NEXT, hasNext)
                 putExtra(NativePlayerActivity.EXTRA_IS_TV, isAndroidTv())
                 putExtra(NativePlayerActivity.EXTRA_HIDE_CONTROLS, hideControls)
+                putExtra(NativePlayerActivity.EXTRA_LANDSCAPE, landscape)
             }
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQ_NATIVE_PLAYER)
@@ -1276,7 +1501,15 @@ class MainActivity : TauriActivity() {
         val durMs = data?.getLongExtra(NativePlayerActivity.EXTRA_DURATION_MS, 0L) ?: 0L
         val speed = data?.getFloatExtra(NativePlayerActivity.EXTRA_SPEED, 1.0f) ?: 1.0f
         val fitMode = data?.getStringExtra(NativePlayerActivity.EXTRA_FIT_MODE) ?: "contain"
+        val landscape = data?.getBooleanExtra(NativePlayerActivity.EXTRA_LANDSCAPE, false) ?: false
         val err = data?.getStringExtra(NativePlayerActivity.EXTRA_ERROR) ?: ""
+
+        // 连播切集间隙临时保持方向一致，防止系统竖屏锁导致闪回竖屏
+        if (action in listOf("ended", "next", "prev") && landscape) {
+            setScreenOrientation("landscape")
+        } else if (action == "close" || action == "error") {
+            setScreenOrientation("auto")
+        }
 
         val payload = JSONObject().apply {
             put("action", action)
@@ -1284,6 +1517,7 @@ class MainActivity : TauriActivity() {
             put("durationSec", durMs / 1000.0)
             put("speed", speed.toDouble())
             put("fitMode", fitMode)
+            put("landscape", landscape)
             put("error", err)
         }.toString()
 
@@ -1316,9 +1550,25 @@ class MainActivity : TauriActivity() {
             fitMode: String,
             hasPrev: Boolean,
             hasNext: Boolean,
+            hideControls: Boolean,
+            landscape: Boolean
+        ) {
+            activity.launchNativePlayer(url, title, subtitle, startPosMs, speed, fitMode, hasPrev, hasNext, hideControls, landscape)
+        }
+
+        @JavascriptInterface
+        fun play(
+            url: String,
+            title: String,
+            subtitle: String,
+            startPosMs: Long,
+            speed: Float,
+            fitMode: String,
+            hasPrev: Boolean,
+            hasNext: Boolean,
             hideControls: Boolean
         ) {
-            activity.launchNativePlayer(url, title, subtitle, startPosMs, speed, fitMode, hasPrev, hasNext, hideControls)
+            activity.launchNativePlayer(url, title, subtitle, startPosMs, speed, fitMode, hasPrev, hasNext, hideControls, false)
         }
 
         @JavascriptInterface
@@ -1332,7 +1582,7 @@ class MainActivity : TauriActivity() {
             hasPrev: Boolean,
             hasNext: Boolean
         ) {
-            activity.launchNativePlayer(url, title, subtitle, startPosMs, speed, fitMode, hasPrev, hasNext, true)
+            activity.launchNativePlayer(url, title, subtitle, startPosMs, speed, fitMode, hasPrev, hasNext, true, false)
         }
 
         @JavascriptInterface
@@ -1370,6 +1620,30 @@ class MainActivity : TauriActivity() {
 
         @JavascriptInterface
         fun getScreenBrightness(): Float = activity.getScreenBrightness()
+
+        @JavascriptInterface
+        fun getMediaVolume(): Float = activity.getMediaVolume()
+
+        @JavascriptInterface
+        fun setMediaVolume(level: Float) {
+            activity.setMediaVolume(level)
+        }
+
+        @JavascriptInterface
+        fun requestAudioFocus(): Boolean = activity.requestAudioFocus()
+
+        @JavascriptInterface
+        fun setKeepScreenOn(enabled: Boolean) {
+            activity.setKeepScreenOn(enabled)
+        }
+
+        @JavascriptInterface
+        fun setScreenOrientation(mode: String) {
+            activity.setScreenOrientation(mode)
+        }
+
+        @JavascriptInterface
+        fun installApk(apkPath: String): String = activity.installApk(apkPath)
     }
 
     companion object {
@@ -1402,11 +1676,27 @@ NETWORK_SECURITY_CONFIG_XML = """<?xml version="1.0" encoding="utf-8"?>
 """
 
 
+UPDATE_FILE_PATHS_XML = """<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="update_cache" path="updates/" />
+    <files-path name="update_files" path="." />
+</paths>
+"""
+
+
 def write_network_security_config() -> None:
     xml_dir = APP_DIR / "src" / "main" / "res" / "xml"
     xml_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = xml_dir / "network_security_config.xml"
     cfg_path.write_text(NETWORK_SECURITY_CONFIG_XML, encoding="utf-8")
+    print(f"已写入 {cfg_path}")
+
+
+def write_update_file_paths() -> None:
+    xml_dir = APP_DIR / "src" / "main" / "res" / "xml"
+    xml_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path = xml_dir / "update_file_paths.xml"
+    cfg_path.write_text(UPDATE_FILE_PATHS_XML, encoding="utf-8")
     print(f"已写入 {cfg_path}")
 
 
@@ -1430,6 +1720,7 @@ def patch_manifest() -> None:
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
         "android.permission.POST_NOTIFICATIONS",
+        "android.permission.REQUEST_INSTALL_PACKAGES",
     ]
     missing_perms = [p for p in dlna_perms if p not in xml]
     if missing_perms:
@@ -1506,6 +1797,46 @@ def patch_manifest() -> None:
         )
         xml = xml.replace("</application>", activity_xml + "    </application>", 1)
         print("已注册 NativePlayerActivity")
+
+    # 确保 MainActivity 声明完整的 configChanges，防止横竖屏切换或返回时 Activity 重建闪回竖屏
+    def _ensure_main_activity_config_changes(match: re.Match[str]) -> str:
+        tag = match.group(0)
+        needed = ["orientation", "screenSize", "smallestScreenSize", "screenLayout", "keyboardHidden"]
+        cfg_m = re.search(r'android:configChanges="([^"]*)"', tag)
+        if cfg_m:
+            cur_parts = [p.strip() for p in cfg_m.group(1).split("|") if p.strip()]
+            for item in needed:
+                if item not in cur_parts:
+                    cur_parts.append(item)
+            new_val = "|".join(cur_parts)
+            return tag[:cfg_m.start(1)] + new_val + tag[cfg_m.end(1):]
+        insert_attr = f'android:configChanges="{"|".join(needed)}" '
+        return tag.replace("<activity ", "<activity " + insert_attr, 1)
+
+    xml_main = re.sub(
+        r'<activity\b[^>]*android:name="\.MainActivity"[^>]*>',
+        _ensure_main_activity_config_changes,
+        xml,
+        count=1,
+    )
+    if xml_main != xml:
+        xml = xml_main
+        print("已加固 MainActivity configChanges")
+
+    if "updateprovider" not in xml:
+        provider_xml = (
+            '\n        <provider\n'
+            '            android:name="androidx.core.content.FileProvider"\n'
+            '            android:authorities="${applicationId}.updateprovider"\n'
+            '            android:exported="false"\n'
+            '            android:grantUriPermissions="true">\n'
+            '            <meta-data\n'
+            '                android:name="android.support.FILE_PROVIDER_PATHS"\n'
+            '                android:resource="@xml/update_file_paths" />\n'
+            '        </provider>\n'
+        )
+        xml = xml.replace("</application>", provider_xml + "    </application>", 1)
+        print("已注册 APK 更新 FileProvider")
 
     if "DlnaCastService" not in xml:
         service_xml = (
@@ -1635,6 +1966,7 @@ def main() -> int:
     sync_android_icons()
     patch_strings_xml()
     write_network_security_config()
+    write_update_file_paths()
     patch_manifest()
     patch_gradle()
     write_kotlin_sources()

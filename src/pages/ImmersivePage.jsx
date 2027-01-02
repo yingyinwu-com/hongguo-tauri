@@ -47,10 +47,16 @@ import {
   getCssEnhanceFilter,
   isWebglEnhanceMode,
 } from '../components/VideoEnhance.jsx';
-import { isNativePlayerAvailable, openNativePlayer } from '../lib/nativePlayer';
+import {
+  isNativePlayerAvailable,
+  openNativePlayer,
+  requestAndroidAudioFocus,
+  setAndroidKeepScreenOn,
+} from '../lib/nativePlayer';
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 const MAX_SAFE_SPEED = 3;
+const IS_MOBILE = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
 
 const FEED_CHANNELS = [
   { id: 'random-discover', label: '随机刷剧' },
@@ -104,10 +110,12 @@ export default function ImmersivePage({
   const [playError, setPlayError] = useState('');
   const [isPlaying, setIsPlaying] = useState(true);
   const [volume, setVolume] = useState(() => {
+    if (IS_MOBILE) return 1;
     const saved = Number(getPrefs().volume ?? 1);
     return Number.isFinite(saved) ? Math.min(1, Math.max(0, saved)) : 1;
   });
   const [muted, setMuted] = useState(() => {
+    if (IS_MOBILE) return false;
     const saved = Number(getPrefs().volume ?? 1);
     return Number.isFinite(saved) && saved === 0;
   });
@@ -140,6 +148,9 @@ export default function ImmersivePage({
   const lastVolumeRef = useRef(volume > 0 ? volume : 0.8);
   const volumeRef = useRef(volume);
   const mutedRef = useRef(muted);
+  const userMutedRef = useRef(muted);
+  const [videoInstanceKey, setVideoInstanceKey] = useState(0);
+  const switchCountRef = useRef(0);
   volumeRef.current = volume;
   mutedRef.current = muted;
   const wheelLockRef = useRef(0);
@@ -162,6 +173,9 @@ export default function ImmersivePage({
   const urlCacheRef = useRef(new Map());
   const loadSeqRef = useRef(0);
   const delayedPrefetchDoneRef = useRef('');
+  const speedRecheckTimerRef = useRef(null);
+  const speedRef = useRef(speed);
+  speedRef.current = speed;
   const suspendedRef = useRef(suspended);
   suspendedRef.current = suspended;
 
@@ -169,6 +183,7 @@ export default function ImmersivePage({
   useEffect(() => {
     return () => {
       if (seekHudTimerRef.current) clearTimeout(seekHudTimerRef.current);
+      if (speedRecheckTimerRef.current) clearTimeout(speedRecheckTimerRef.current);
       const v = videoRef.current;
       if (v) {
         try {
@@ -223,6 +238,7 @@ export default function ImmersivePage({
   const applyVolume = useCallback((nextVal, { toast = false, persist = true } = {}) => {
     const clamped = Math.min(1, Math.max(0, Math.round((Number(nextVal) || 0) * 100) / 100));
     if (clamped > 0) lastVolumeRef.current = clamped;
+    userMutedRef.current = clamped === 0;
     const v = videoRef.current;
     if (v) {
       v.muted = false;
@@ -230,7 +246,7 @@ export default function ImmersivePage({
     }
     setVolume(clamped);
     setMuted(clamped === 0);
-    if (persist) {
+    if (persist && (!IS_MOBILE || clamped > 0)) {
       savePrefs({ volume: clamped });
     }
     if (toast) {
@@ -238,6 +254,44 @@ export default function ImmersivePage({
     }
     return clamped;
   }, [showToast]);
+
+  const ensureAudioActive = useCallback((videoEl) => {
+    if (!videoEl || userMutedRef.current) return;
+    const targetVol = volumeRef.current > 0 ? volumeRef.current : (lastVolumeRef.current || 1);
+    if (videoEl.muted || videoEl.volume === 0) {
+      try {
+        videoEl.muted = false;
+        videoEl.volume = targetVol;
+      } catch {}
+    }
+    if (isNativePlayerAvailable()) {
+      requestAndroidAudioFocus();
+    }
+  }, []);
+
+  useEffect(() => {
+    const onRestoreAudio = () => {
+      if (document.visibilityState === 'hidden' || suspendedRef.current) return;
+      const v = videoRef.current;
+      if (v && !v.paused) {
+        ensureAudioActive(v);
+      }
+    };
+    document.addEventListener('visibilitychange', onRestoreAudio);
+    window.addEventListener('focus', onRestoreAudio);
+    return () => {
+      document.removeEventListener('visibilitychange', onRestoreAudio);
+      window.removeEventListener('focus', onRestoreAudio);
+    };
+  }, [ensureAudioActive]);
+
+  useEffect(() => {
+    const active = Boolean(isPlaying && playUrl && !suspended);
+    setAndroidKeepScreenOn(active);
+    return () => {
+      setAndroidKeepScreenOn(false);
+    };
+  }, [isPlaying, playUrl, suspended]);
 
   useEffect(() => {
     if (!volumeOpen) return undefined;
@@ -395,6 +449,18 @@ export default function ImmersivePage({
   }, [fetchDetailCached, fetchPlayUrlCached]);
 
   const loadEpisodePlay = useCallback(async (seriesId, ep, seq) => {
+    if (videoRef.current && !videoRef.current.paused) {
+      try {
+        videoRef.current.pause();
+      } catch {}
+    }
+    if (IS_MOBILE) {
+      switchCountRef.current += 1;
+      if (switchCountRef.current >= 10) {
+        switchCountRef.current = 0;
+        setVideoInstanceKey((k) => k + 1);
+      }
+    }
     setCurrentEp(ep);
     setPlayUrl('');
     setPlayError('');
@@ -752,6 +818,7 @@ export default function ImmersivePage({
       if (sg && sg.duration > 0 && videoRef.current) {
         videoRef.current.currentTime = sg.target;
         setCurrentTime(sg.target);
+        ensureAudioActive(videoRef.current);
         lastSwipeAtRef.current = Date.now();
         if (seekHudTimerRef.current) clearTimeout(seekHudTimerRef.current);
         seekHudTimerRef.current = setTimeout(() => {
@@ -802,7 +869,11 @@ export default function ImmersivePage({
         e.preventDefault();
         togglePlay();
       } else if (e.key.toLowerCase() === 'm') {
-        setMuted((v) => !v);
+        setMuted((v) => {
+          const next = !v;
+          userMutedRef.current = next;
+          return next;
+        });
       } else if (e.key.toLowerCase() === 'd') {
         toggleDanmaku();
       } else if (e.key.toLowerCase() === 'x') {
@@ -1007,6 +1078,7 @@ export default function ImmersivePage({
                 <>
                   <EnhanceSvgFilters />
                   <video
+                    key={videoInstanceKey}
                     ref={videoRef}
                     src={playUrl}
                     crossOrigin="anonymous"
@@ -1027,8 +1099,28 @@ export default function ImmersivePage({
                       setIsPlaying(true);
                       danmakuClockRef.current.resume();
                     }}
-                    onPlaying={() => {
+                    onPlaying={(e) => {
                       danmakuClockRef.current.resume();
+                      ensureAudioActive(e.currentTarget);
+                      const vEl = e.currentTarget;
+                      const target = Math.min(MAX_SAFE_SPEED, Math.max(0.75, Number(speedRef.current) || 1));
+                      if (vEl.defaultPlaybackRate !== target) vEl.defaultPlaybackRate = target;
+                      if (vEl.playbackRate !== target) vEl.playbackRate = target;
+                      if (speedRecheckTimerRef.current) clearTimeout(speedRecheckTimerRef.current);
+                      speedRecheckTimerRef.current = setTimeout(() => {
+                        speedRecheckTimerRef.current = null;
+                        const cur = videoRef.current;
+                        const expected = Math.min(MAX_SAFE_SPEED, Math.max(0.75, Number(speedRef.current) || 1));
+                        if (cur && !cur.paused && Math.abs(cur.playbackRate - expected) > 0.01) {
+                          cur.defaultPlaybackRate = expected;
+                          cur.playbackRate = expected;
+                        }
+                      }, 400);
+                    }}
+                    onSeeked={(e) => {
+                      ensureAudioActive(e.currentTarget);
+                      const safe = Math.min(MAX_SAFE_SPEED, Math.max(0.75, Number(speed) || 1));
+                      if (e.currentTarget.playbackRate !== safe) e.currentTarget.playbackRate = safe;
                     }}
                     onWaiting={() => {
                       danmakuClockRef.current.pause();
@@ -1041,6 +1133,7 @@ export default function ImmersivePage({
                       const safe = Math.min(MAX_SAFE_SPEED, Math.max(0.75, Number(speed) || 1));
                       e.currentTarget.defaultPlaybackRate = safe;
                       e.currentTarget.playbackRate = safe;
+                      ensureAudioActive(e.currentTarget);
                     }}
                     onTimeUpdate={handleTimeUpdate}
                     onEnded={handleEnded}
@@ -1098,17 +1191,26 @@ export default function ImmersivePage({
                       <button
                         type="button"
                         onClick={() => {
-                          videoRef.current?.pause();
+                          const v = videoRef.current;
+                          const pos = v?.currentTime || 0;
+                          if (v) {
+                            try {
+                              v.pause();
+                              v.removeAttribute('src');
+                              v.load();
+                            } catch {}
+                          }
                           setIsPlaying(false);
                           openNativePlayer({
                             url: playUrl,
                             title: detail?.series_title || currentDrama.series_title,
                             subtitle: currentEp ? `第 ${currentEp.index} 集` : '',
-                            startTime: videoRef.current?.currentTime || 0,
+                            startTime: pos,
                             speed,
                             fitMode,
                             hasPrev: false,
                             hasNext: false,
+                            landscape: typeof window !== 'undefined' && window.innerWidth > window.innerHeight,
                           });
                         }}
                         className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white"
@@ -1135,7 +1237,7 @@ export default function ImmersivePage({
               )}
 
               {/* 中央暂停指示 */}
-              {!isPlaying && playUrl && !loadingPlay && !playError && (
+              {!isPlaying && !prefs.hidePauseCenterIcon && playUrl && !loadingPlay && !playError && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1205,6 +1307,7 @@ export default function ImmersivePage({
                       const rect = e.currentTarget.getBoundingClientRect();
                       const pct = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
                       videoRef.current.currentTime = pct * duration;
+                      ensureAudioActive(videoRef.current);
                     }}
                     className="group relative flex-1 cursor-pointer py-2 md:py-0.5"
                   >

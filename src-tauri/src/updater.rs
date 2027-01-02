@@ -117,6 +117,15 @@ pub fn is_newer_version(remote: &str, current: &str) -> bool {
     parse_semver(remote) > parse_semver(current)
 }
 
+#[cfg(target_os = "android")]
+fn android_abi_suffix() -> &'static str {
+    if cfg!(target_arch = "arm") {
+        "arm32"
+    } else {
+        "arm64"
+    }
+}
+
 fn expand_mirror_urls(raw_url: &str) -> Vec<String> {
     let clean = raw_url.trim();
     if clean.is_empty() {
@@ -147,15 +156,38 @@ fn parse_manifest(val: &Value, is_github_api: bool) -> Result<(String, String, S
             .to_string();
         let mut raw_dl = String::new();
         if let Some(assets) = val.get("assets").and_then(|v| v.as_array()) {
-            for asset in assets {
-                let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let dl = asset.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("");
-                let lower = name.to_ascii_lowercase();
-                if lower.contains("win-x64.exe")
-                    || (lower.ends_with(".exe") && !lower.contains("setup") && !lower.contains("installer"))
-                {
-                    raw_dl = dl.to_string();
-                    break;
+            #[cfg(target_os = "android")]
+            {
+                let abi_key = format!("android-{}.apk", android_abi_suffix());
+                let mut fallback_apk = String::new();
+                for asset in assets {
+                    let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let dl = asset.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("");
+                    let lower = name.to_ascii_lowercase();
+                    if lower.contains(&abi_key) {
+                        raw_dl = dl.to_string();
+                        break;
+                    }
+                    if fallback_apk.is_empty() && lower.ends_with(".apk") {
+                        fallback_apk = dl.to_string();
+                    }
+                }
+                if raw_dl.is_empty() {
+                    raw_dl = fallback_apk;
+                }
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                for asset in assets {
+                    let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let dl = asset.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("");
+                    let lower = name.to_ascii_lowercase();
+                    if lower.contains("win-x64.exe")
+                        || (lower.ends_with(".exe") && !lower.contains("setup") && !lower.contains("installer"))
+                    {
+                        raw_dl = dl.to_string();
+                        break;
+                    }
                 }
             }
         }
@@ -185,19 +217,50 @@ fn parse_manifest(val: &Value, is_github_api: bool) -> Result<(String, String, S
         .to_ascii_lowercase();
 
     let mut urls: Vec<String> = Vec::new();
-    if let Some(arr) = val.get("windows_mirrors").and_then(|v| v.as_array()) {
-        for item in arr {
-            if let Some(s) = item.as_str() {
-                if !s.trim().is_empty() {
-                    urls.push(s.trim().to_string());
+    #[cfg(target_os = "android")]
+    {
+        let abi = android_abi_suffix();
+        let mirrors_key = format!("android_{abi}_mirrors");
+        let url_key = format!("android_{abi}_url");
+        if let Some(arr) = val.get(&mirrors_key).and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    if !s.trim().is_empty() {
+                        urls.push(s.trim().to_string());
+                    }
                 }
             }
         }
+        if let Some(apk_url) = val.get(&url_key).and_then(|v| v.as_str()) {
+            for u in expand_mirror_urls(apk_url) {
+                if !urls.contains(&u) {
+                    urls.push(u);
+                }
+            }
+        }
+        if urls.is_empty() {
+            let fallback = format!(
+                "https://github.com/{REPO_SLUG}/releases/download/v{ver}/hongguo_{ver}_android-{abi}.apk"
+            );
+            urls = expand_mirror_urls(&fallback);
+        }
     }
-    if let Some(win_url) = val.get("windows_url").and_then(|v| v.as_str()) {
-        for u in expand_mirror_urls(win_url) {
-            if !urls.contains(&u) {
-                urls.push(u);
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(arr) = val.get("windows_mirrors").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    if !s.trim().is_empty() {
+                        urls.push(s.trim().to_string());
+                    }
+                }
+            }
+        }
+        if let Some(win_url) = val.get("windows_url").and_then(|v| v.as_str()) {
+            for u in expand_mirror_urls(win_url) {
+                if !urls.contains(&u) {
+                    urls.push(u);
+                }
             }
         }
     }
@@ -330,7 +393,7 @@ pub async fn check_for_updates() -> UpdateCheckResult {
             release_url: release_url.clone(),
             download_urls: dl_urls.clone(),
             sha256: sha256.clone(),
-            can_hot_update: cfg!(target_os = "windows") && !dl_urls.is_empty(),
+            can_hot_update: (cfg!(target_os = "windows") || cfg!(target_os = "android")) && !dl_urls.is_empty(),
             mirrors,
         }
     } else {
@@ -367,9 +430,18 @@ fn has_pe_header(path: &PathBuf) -> bool {
     f.read_exact(&mut head).is_ok() && head == [0x4d, 0x5a]
 }
 
+fn has_apk_header(path: &PathBuf) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 4];
+    f.read_exact(&mut head).is_ok() && head == [0x50, 0x4b, 0x03, 0x04]
+}
+
 pub async fn start_hot_update() -> Result<HotUpdateState, String> {
-    if !cfg!(target_os = "windows") {
-        return Err("当前系统暂不支持原位热更新，请使用下载链接手动更新".to_string());
+    if !cfg!(target_os = "windows") && !cfg!(target_os = "android") {
+        return Err("当前系统暂不支持应用内更新，请使用下载链接手动更新".to_string());
     }
     {
         let st = hot_state().lock().await;
@@ -388,18 +460,29 @@ pub async fn start_hot_update() -> Result<HotUpdateState, String> {
         return Err("未找到可用的更新包下载地址，请前往发布页手动下载".to_string());
     }
 
-    let current_exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序路径: {e}"))?;
-    let target_dir = current_exe
-        .parent()
-        .ok_or_else(|| "无法读取程序所在目录".to_string())?
-        .to_path_buf();
+    let target_dir = if cfg!(target_os = "android") {
+        let dir = crate::ffmpeg::app_base_dir().join("updates");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("无法创建更新缓存目录: {e}"))?;
+        dir
+    } else {
+        let current_exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序路径: {e}"))?;
+        current_exe
+            .parent()
+            .ok_or_else(|| "无法读取程序所在目录".to_string())?
+            .to_path_buf()
+    };
     let probe_file = target_dir.join(".hongguo-write-probe.tmp");
     std::fs::write(&probe_file, b"ok")
         .map_err(|_| "程序所在目录没有写入权限，请移动到可写目录后重试，或前往发布页手动更新".to_string())?;
     let _ = std::fs::remove_file(&probe_file);
 
     let target_ver = check.latest_version.clone();
-    let expected_sha = check.sha256.clone();
+    let expected_sha = if cfg!(target_os = "android") {
+        String::new()
+    } else {
+        check.sha256.clone()
+    };
     let urls = check.download_urls.clone();
     let initial = HotUpdateState {
         status: "downloading".to_string(),
@@ -415,8 +498,17 @@ pub async fn start_hot_update() -> Result<HotUpdateState, String> {
     *hot_state().lock().await = initial.clone();
 
     tokio::spawn(async move {
-        let part_path = target_dir.join(format!(".hongguo-update-{}.part", std::process::id()));
-        let ready_path = target_dir.join(format!(".hongguo-update-{}.new.exe", std::process::id()));
+        let (part_path, ready_path) = if cfg!(target_os = "android") {
+            (
+                target_dir.join(format!("hongguo-update-{target_ver}.part")),
+                target_dir.join(format!("hongguo-update-{target_ver}.apk")),
+            )
+        } else {
+            (
+                target_dir.join(format!(".hongguo-update-{}.part", std::process::id())),
+                target_dir.join(format!(".hongguo-update-{}.new.exe", std::process::id())),
+            )
+        };
         let _ = std::fs::remove_file(&part_path);
         let _ = std::fs::remove_file(&ready_path);
 
@@ -504,7 +596,12 @@ pub async fn start_hot_update() -> Result<HotUpdateState, String> {
             let _ = file.flush().await;
             drop(file);
 
-            if received < 1_000_000 || !has_pe_header(&part_path) {
+            let valid_pkg = if cfg!(target_os = "android") {
+                received >= 1_000_000 && has_apk_header(&part_path)
+            } else {
+                received >= 1_000_000 && has_pe_header(&part_path)
+            };
+            if !valid_pkg {
                 last_err = format!("{mirror_label} 返回的更新包无效");
                 let _ = std::fs::remove_file(&part_path);
                 continue;
@@ -530,7 +627,11 @@ pub async fn start_hot_update() -> Result<HotUpdateState, String> {
                 target_version: target_ver,
                 staged_path: ready_path.to_string_lossy().to_string(),
                 hit_mirror: mirror_label,
-                message: "更新包已下载并校验完成，点击立即替换并重启".to_string(),
+                message: if cfg!(target_os = "android") {
+                    "APK 安装包已下载完成，点击立即安装更新".to_string()
+                } else {
+                    "更新包已下载并校验完成，点击立即替换并重启".to_string()
+                },
                 error: String::new(),
             };
             return;
@@ -547,7 +648,12 @@ pub async fn start_hot_update() -> Result<HotUpdateState, String> {
 }
 
 pub async fn apply_hot_update_and_restart(app: tauri::AppHandle) -> Result<(), String> {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        Ok(())
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "android")))]
     {
         let _ = app;
         Err("当前平台暂不支持直接替换，请从 Releases 页面下载最新安装包".to_string())

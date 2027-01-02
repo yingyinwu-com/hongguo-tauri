@@ -237,6 +237,11 @@ jobs:
 
       - name: Package and sign APK
         shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             VER="${GITHUB_REF_NAME#v}"
@@ -253,31 +258,51 @@ jobs:
           echo "Found APK: $RAW_APK"
           OUT_APK="dist-mobile/hongguo_${VER}_android-${{ matrix.abi_label }}.apk"
           BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
-          if "$BUILD_TOOLS/apksigner" verify "$RAW_APK" >/dev/null 2>&1; then
-            cp "$RAW_APK" "$OUT_APK"
+          KEYSTORE="/tmp/hongguo-release.keystore"
+          ALIGNED="/tmp/hongguo-aligned.apk"
+          trap 'rm -f "$KEYSTORE" "$ALIGNED"' EXIT
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Using persistent release keystore from GitHub Actions Secrets..."
+            if [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
+              echo "ERROR: ANDROID_KEYSTORE_PASSWORD secret is required when ANDROID_KEYSTORE_BASE64 is set."
+              exit 1
+            fi
+            ALIAS="${ANDROID_KEY_ALIAS:-hongguo}"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+            STORE_PASS="$ANDROID_KEYSTORE_PASSWORD"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "ERROR: Missing ANDROID_KEYSTORE_BASE64 secret for release tag build!"
+            echo "Please configure GitHub Actions Secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD"
+            echo "Generate once locally with:"
+            echo "  keytool -genkeypair -v -keystore hongguo-release.keystore -alias hongguo -keyalg RSA -keysize 2048 -validity 36500"
+            exit 1
           else
-            echo "APK is unsigned, signing with generated keystore..."
-            KEYSTORE="/tmp/hongguo-release.keystore"
+            echo "WARNING: ANDROID_KEYSTORE_BASE64 not set; using ephemeral keystore for workflow_dispatch test build only."
+            ALIAS="hongguo"
+            STORE_PASS="android"
+            KEY_PASS="android"
             keytool -genkeypair -v \
               -keystore "$KEYSTORE" \
-              -alias hongguo \
+              -alias "$ALIAS" \
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -storepass android \
-              -keypass android \
+              -storepass "$STORE_PASS" \
+              -keypass "$KEY_PASS" \
               -dname "CN=hongguo, OU=Mobile, O=hongguo, L=City, ST=State, C=CN"
-            ALIGNED="/tmp/hongguo-aligned.apk"
-            "$BUILD_TOOLS/zipalign" -f -p 4 "$RAW_APK" "$ALIGNED"
-            "$BUILD_TOOLS/apksigner" sign \
-              --ks "$KEYSTORE" \
-              --ks-key-alias hongguo \
-              --ks-pass pass:android \
-              --key-pass pass:android \
-              --out "$OUT_APK" \
-              "$ALIGNED"
-            "$BUILD_TOOLS/apksigner" verify "$OUT_APK"
           fi
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$RAW_APK" "$ALIGNED"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias "$ALIAS" \
+            --ks-pass "pass:$STORE_PASS" \
+            --key-pass "pass:$KEY_PASS" \
+            --out "$OUT_APK" \
+            "$ALIGNED"
+          "$BUILD_TOOLS/apksigner" verify "$OUT_APK"
           ls -lh "$OUT_APK"
 
       - name: Upload Android APK artifact

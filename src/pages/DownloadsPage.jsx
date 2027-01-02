@@ -48,6 +48,7 @@ export default function DownloadsPage() {
   const [error, setError] = useState('');
   const [quality, setQuality] = useState('auto');
   const [allowLower, setAllowLower] = useState(true);
+  const [downloadThreads, setDownloadThreads] = useState(4);
 
   // 折叠控制：默认收起剧集，用户点击下拉展开
   const [expandedSeries, setExpandedSeries] = useState(() => new Set());
@@ -69,6 +70,7 @@ export default function DownloadsPage() {
       .then((cfg) => {
         setQuality(cfg?.downloadQuality || 'auto');
         setAllowLower(cfg?.allowLowerQuality !== false);
+        setDownloadThreads(Math.min(8, Math.max(1, Number(cfg?.downloadThreads) || 4)));
       })
       .catch(() => {});
   }, []);
@@ -146,11 +148,16 @@ export default function DownloadsPage() {
     });
   };
 
-  const updatePolicy = async (nextQuality, nextAllow) => {
+  const updatePolicy = async (nextQuality, nextAllow, nextThreads = downloadThreads) => {
     setQuality(nextQuality);
     setAllowLower(nextAllow);
+    setDownloadThreads(nextThreads);
     try {
-      await saveAppSettings({ downloadQuality: nextQuality, allowLowerQuality: nextAllow });
+      await saveAppSettings({
+        downloadQuality: nextQuality,
+        allowLowerQuality: nextAllow,
+        downloadThreads: nextThreads,
+      });
     } catch {}
   };
 
@@ -241,6 +248,19 @@ export default function DownloadsPage() {
               { value: '720p', label: '720p' },
               { value: '540p', label: '540p' },
               { value: '360p', label: '360p' },
+            ]}
+          />
+          <Select
+            value={String(downloadThreads)}
+            onChange={(v) => updatePolicy(quality, allowLower, Number(v) || 4)}
+            className="h-8 px-2.5"
+            title="单文件分块下载线程数"
+            options={[
+              { value: '1', label: '1 线程' },
+              { value: '2', label: '2 线程' },
+              { value: '4', label: '4 线程' },
+              { value: '6', label: '6 线程' },
+              { value: '8', label: '8 线程' },
             ]}
           />
           <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border bg-card px-2.5 text-xs">

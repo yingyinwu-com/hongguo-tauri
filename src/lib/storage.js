@@ -15,6 +15,7 @@ export const DEFAULT_PREFS = {
   videoEnhanceMode: 'off', // 'off' | 'cas' | 'anime4k' | 'css-sharp' | 'css-vivid'
   videoEnhanceStrength: 0.6, // 0.2 ~ 1.0
   immersiveEnhanceEnabled: false,
+  hidePauseCenterIcon: false,
   danmakuEnabled: true,
   danmakuOpacity: 0.85,
   danmakuFontSize: 16,

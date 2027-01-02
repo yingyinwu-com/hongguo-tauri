@@ -48,6 +48,7 @@ import {
   startHotUpdate,
 } from '../lib/api';
 import { clearCoverCache } from '../lib/coverCache';
+import { installAndroidApk, isNativePlayerAvailable } from '../lib/nativePlayer';
 import {
   clearSearchHistory,
   clearWatchHistory,
@@ -143,6 +144,8 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
   const [downloadQuality, setDownloadQuality] = useState('auto');
   const [allowLowerQuality, setAllowLowerQuality] = useState(true);
   const [bypassProxyDirect, setBypassProxyDirect] = useState(true);
+  const [downloadThreads, setDownloadThreads] = useState(4);
+  const [generateNfo, setGenerateNfo] = useState(false);
   const [hevcStatus, setHevcStatus] = useState(null);
   const [hevcInstalling, setHevcInstalling] = useState(false);
   const [resettingDevice, setResettingDevice] = useState(false);
@@ -181,6 +184,8 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
       setDownloadQuality(cfg.downloadQuality || 'auto');
       setAllowLowerQuality(cfg.allowLowerQuality !== false);
       setBypassProxyDirect(cfg.bypassProxyDirect !== false);
+      setDownloadThreads(Math.min(8, Math.max(1, Number(cfg.downloadThreads) || 4)));
+      setGenerateNfo(Boolean(cfg.generateNfo));
       setCacheStats(cache || { files: 0, bytes: 0 });
       if (uState?.status) setHotState(uState);
       if (sysHevc) setHevcStatus(sysHevc);
@@ -244,6 +249,19 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
   };
 
   const handleApplyUpdate = async () => {
+    setError('');
+    setNotice('');
+    if (isNativePlayerAvailable() && hotState?.staged_path) {
+      const res = installAndroidApk(hotState.staged_path);
+      if (res === 'permission_required') {
+        setNotice('请在系统设置中允许安装未知应用，授权后返回再点「立即安装」');
+      } else if (res === 'ok') {
+        setNotice('已调起系统安装界面，请按提示完成更新');
+      } else {
+        setError(String(res || '无法调起系统安装器').replace(/^error:/, ''));
+      }
+      return;
+    }
     try {
       await applyHotUpdate();
     } catch (err) {
@@ -288,6 +306,8 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
         downloadQuality,
         allowLowerQuality,
         bypassProxyDirect,
+        downloadThreads: Math.min(8, Math.max(1, Number(downloadThreads) || 4)),
+        generateNfo: Boolean(generateNfo),
       });
       setNotice('设置已保存');
     } catch (err) {
@@ -439,7 +459,7 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
                 className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-medium text-white hover:opacity-90"
               >
                 <FolderCog className="h-3.5 w-3.5" />
-                打开更新包目录
+                {isNativePlayerAvailable() ? '立即安装' : '立即替换并重启'}
               </button>
             )}
           </div>
@@ -467,13 +487,13 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
           <div className="rounded-lg border border-primary/25 bg-primary/5 p-3 text-xs">
             <div className="font-medium text-primary">新版本 v{updateInfo.latest_version} 更新说明</div>
             <p className="mt-1 whitespace-pre-wrap leading-relaxed text-muted-foreground">{updateInfo.release_notes}</p>
-            {!updateInfo.can_hot_update && updateInfo.release_url && (
+            {updateInfo.release_url && (
               <button
                 type="button"
                 onClick={() => openExternalUrl(updateInfo.release_url).catch(() => {})}
                 className="mt-2 inline-block text-primary underline underline-offset-2"
               >
-                打开发布页面手动下载
+                {updateInfo.can_hot_update ? '手动下载' : '打开发布页面手动下载'}
               </button>
             )}
           </div>
@@ -689,6 +709,24 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
             label="沉浸刷剧同步启用画质增强"
           />
         </div>
+
+        {/* 暂停时隐藏居中播放图标 */}
+        <div
+          onClick={() => updatePref({ hidePauseCenterIcon: !prefs.hidePauseCenterIcon })}
+          className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-border/70 bg-background/45 px-4 py-3 transition-colors hover:bg-secondary/40"
+        >
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-foreground">暂停时隐藏居中播放图标</div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              开启后在沉浸刷剧与迷你画中画暂停时不常驻显示居中大播放按钮，方便干净截屏。
+            </p>
+          </div>
+          <ToggleSwitch
+            checked={Boolean(prefs.hidePauseCenterIcon)}
+            onChange={(val) => updatePref({ hidePauseCenterIcon: val })}
+            label="暂停时隐藏居中播放图标"
+          />
+        </div>
       </section>
 
       {/* 下载与播放兼容性 */}
@@ -731,6 +769,22 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
               options={QUALITY_OPTIONS}
             />
           </div>
+          <div className="flex flex-col justify-between gap-2 rounded-xl border border-border/70 bg-background/45 p-3.5">
+            <label className="text-xs font-medium text-foreground">单文件分块下载线程数</label>
+            <Select
+              value={String(downloadThreads)}
+              onChange={(v) => setDownloadThreads(Number(v) || 4)}
+              fullWidth
+              className="h-9 rounded-lg px-3"
+              options={[
+                { value: '1', label: '1 线程（单流顺序）' },
+                { value: '2', label: '2 线程' },
+                { value: '4', label: '4 线程（推荐）' },
+                { value: '6', label: '6 线程' },
+                { value: '8', label: '8 线程（高速）' },
+              ]}
+            />
+          </div>
         </div>
 
         <div className="divide-y divide-border/60 rounded-xl border border-border/70 bg-background/45">
@@ -748,6 +802,22 @@ export default function SettingsPage({ prefs: propPrefs, onUpdatePrefs, initialU
               checked={allowLowerQuality}
               onChange={setAllowLowerQuality}
               label="允许自动降级下载低画质"
+            />
+          </div>
+          <div
+            onClick={() => setGenerateNfo((v) => !v)}
+            className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-secondary/35"
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-foreground">下载/合并时生成 NFO 与封面</p>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                在剧集目录自动写入 tvshow.nfo / movie.nfo 与 poster.jpg，方便 Emby / Jellyfin / Kodi 刮削识别。
+              </p>
+            </div>
+            <ToggleSwitch
+              checked={generateNfo}
+              onChange={setGenerateNfo}
+              label="下载/合并时生成 NFO 与封面"
             />
           </div>
           <div

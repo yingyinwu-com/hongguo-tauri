@@ -36,6 +36,7 @@ import {
   isAndroidTvNative,
   isNativePlayerAvailable,
   openNativePlayer,
+  requestAndroidAudioFocus,
   setAndroidImmersiveFullscreen,
   subscribeNativePlayerEvent,
 } from '../lib/nativePlayer';
@@ -103,6 +104,10 @@ export default function TvPlayerPage({
   const lastSaveRef = useRef(0);
   const launchSeqRef = useRef(0);
   const autoOpenNativeRef = useRef(true);
+  const nativeLandscapeRef = useRef(isRealTv);
+  const speedRecheckTimerRef = useRef(null);
+  const speedRef = useRef(speed);
+  speedRef.current = speed;
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -122,9 +127,47 @@ export default function TvPlayerPage({
     [quality]
   );
 
+  const ensureAudioActive = useCallback((videoEl) => {
+    if (!videoEl) return;
+    if (videoEl.muted || videoEl.volume === 0) {
+      try {
+        videoEl.muted = false;
+        videoEl.volume = 1;
+      } catch {}
+    }
+    if (nativeAvailable) {
+      requestAndroidAudioFocus();
+    }
+  }, [nativeAvailable]);
+
+  useEffect(() => {
+    if (nativeMode) return undefined;
+    const onRestoreAudio = () => {
+      if (document.visibilityState === 'hidden') return;
+      const v = videoRef.current;
+      if (v && !v.paused) {
+        ensureAudioActive(v);
+      }
+    };
+    document.addEventListener('visibilitychange', onRestoreAudio);
+    window.addEventListener('focus', onRestoreAudio);
+    return () => {
+      document.removeEventListener('visibilitychange', onRestoreAudio);
+      window.removeEventListener('focus', onRestoreAudio);
+    };
+  }, [nativeMode, ensureAudioActive]);
+
   const launchNative = useCallback(
     (url, dObj, epObj, seekSec = 0, force = false) => {
       if (!nativeAvailable || (!nativeMode && !force) || !url || !dObj || !epObj) return false;
+      const v = videoRef.current;
+      if (v) {
+        try {
+          v.pause();
+          v.removeAttribute('src');
+          v.load();
+        } catch {}
+      }
       const idx = dObj.episodes?.findIndex((e) => e.vid === epObj.vid) ?? -1;
       const hasPrev = idx > 0;
       const hasNext = idx >= 0 && dObj.episodes ? idx < dObj.episodes.length - 1 : false;
@@ -138,9 +181,13 @@ export default function TvPlayerPage({
         hasPrev,
         hasNext,
         hideControls: true,
+        landscape:
+          isRealTv ||
+          nativeLandscapeRef.current ||
+          (typeof window !== 'undefined' && window.innerWidth > window.innerHeight),
       });
     },
-    [nativeAvailable, nativeMode, drama.series_title, speed, fitMode]
+    [nativeAvailable, nativeMode, isRealTv, drama.series_title, speed, fitMode]
   );
 
   const loadEpisode = useCallback(
@@ -336,6 +383,9 @@ export default function TvPlayerPage({
     if (!nativeAvailable) return undefined;
     return subscribeNativePlayerEvent((evt) => {
       if (!evt || !detail || !currentEp) return;
+      if (typeof evt.landscape === 'boolean') {
+        nativeLandscapeRef.current = isRealTv || evt.landscape;
+      }
       const pos = Number(evt.positionSec) || 0;
       if (evt.speed && Number(evt.speed) >= 0.75 && Number(evt.speed) <= 3) {
         const nextSpeed = Number(evt.speed);
@@ -463,6 +513,7 @@ export default function TvPlayerPage({
 
   useEffect(() => {
     return () => {
+      if (speedRecheckTimerRef.current) clearTimeout(speedRecheckTimerRef.current);
       if (!isRealTv) setAndroidImmersiveFullscreen(false);
       const v = videoRef.current;
       if (v) {
@@ -632,6 +683,27 @@ export default function TvPlayerPage({
               autoPlay
               playsInline
               onPlay={() => setIsPlaying(true)}
+              onPlaying={(e) => {
+                ensureAudioActive(e.currentTarget);
+                const vEl = e.currentTarget;
+                const target = speedRef.current;
+                if (vEl.defaultPlaybackRate !== target) vEl.defaultPlaybackRate = target;
+                if (vEl.playbackRate !== target) vEl.playbackRate = target;
+                if (speedRecheckTimerRef.current) clearTimeout(speedRecheckTimerRef.current);
+                speedRecheckTimerRef.current = setTimeout(() => {
+                  speedRecheckTimerRef.current = null;
+                  const cur = videoRef.current;
+                  const expected = speedRef.current;
+                  if (cur && !cur.paused && Math.abs(cur.playbackRate - expected) > 0.01) {
+                    cur.defaultPlaybackRate = expected;
+                    cur.playbackRate = expected;
+                  }
+                }, 400);
+              }}
+              onSeeked={(e) => {
+                ensureAudioActive(e.currentTarget);
+                if (e.currentTarget.playbackRate !== speed) e.currentTarget.playbackRate = speed;
+              }}
               onPause={() => setIsPlaying(false)}
               onLoadedMetadata={(e) => {
                 const dur = Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0;
@@ -641,14 +713,15 @@ export default function TvPlayerPage({
                   pendingSeekRef.current = 0;
                 }
                 e.currentTarget.playbackRate = speed;
+                ensureAudioActive(e.currentTarget);
               }}
               onTimeUpdate={handleTimeUpdate}
               onEnded={handleEndedOrNextDrama}
               onError={() => {
                 if (nativeAvailable && playUrl && detail && currentEp) {
                   showToast('正在自动切换原生硬解播放');
-                  videoRef.current?.pause();
-                  launchNative(playUrl, detail, currentEp, videoRef.current?.currentTime || curTime || 0, true);
+                  const pos = videoRef.current?.currentTime || curTime || 0;
+                  launchNative(playUrl, detail, currentEp, pos, true);
                 }
               }}
               className={`relative z-10 h-full w-full ${fitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
@@ -780,8 +853,8 @@ export default function TvPlayerPage({
               data-tv-focusable="true"
               disabled={!playUrl || !detail || !currentEp}
               onClick={() => {
-                videoRef.current?.pause();
-                launchNative(playUrl, detail, currentEp, videoRef.current?.currentTime || curTime || 0, true);
+                const pos = videoRef.current?.currentTime || curTime || 0;
+                launchNative(playUrl, detail, currentEp, pos, true);
               }}
               className="tv-focusable inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-5 text-[15px] font-semibold text-emerald-200 disabled:opacity-35"
             >

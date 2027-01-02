@@ -11,3 +11,7 @@ downloads/
 Thumbs.db
 .env
 .env.*
+__pycache__/
+*.keystore
+*.jks
+*.p12

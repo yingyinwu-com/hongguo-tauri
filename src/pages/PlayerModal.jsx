@@ -41,16 +41,31 @@ import {
   Wand2,
   Info,
   Sun,
+  Minus,
 } from 'lucide-react';
+import {
+  enterDesktopPip,
+  exitDesktopPip,
+  isDesktopTauri,
+  minimizeDesktopWindow,
+  startDesktopWindowDrag,
+  startDesktopWindowResize,
+  updateDesktopPipTitle,
+} from '../lib/desktopPip';
 import ContextMenu from '../components/ContextMenu.jsx';
 import DanmakuLayer from '../components/DanmakuLayer.jsx';
 import Select from '../components/Select.jsx';
 import DlnaCastModal from '../components/DlnaCastModal.jsx';
 import {
+  getAndroidMediaVolume,
   getAndroidScreenBrightness,
   isNativePlayerAvailable,
   openNativePlayer,
+  requestAndroidAudioFocus,
   setAndroidImmersiveFullscreen,
+  setAndroidKeepScreenOn,
+  setAndroidMediaVolume,
+  setAndroidOrientation,
   setAndroidScreenBrightness,
   startAndroidCastKeepAlive,
   stopAndroidCastKeepAlive,
@@ -104,6 +119,7 @@ const SPEEDS = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 const DANMAKU_COLORS = ['#FFFFFF', '#FDE047', '#FB7185', '#38BDF8', '#4ADE80'];
 const MAX_SAFE_SPEED = 3; // Windows Media Foundation 超过 3.0x 会卡在关键帧
 const IS_MOBILE = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+const IS_IOS = typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent || '');
 
 function formatClock(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -148,16 +164,19 @@ export default function PlayerModal({
   const [minimized, setMinimized] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
+  const [mobileLandscapeLock, setMobileLandscapeLock] = useState(false);
   const effectiveFullscreen = isFullscreen || pseudoFullscreen;
   const [controlsVisible, setControlsVisible] = useState(true);
   const [curTime, setCurTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [volume, setVolume] = useState(() => {
+    if (IS_MOBILE) return 1;
     const saved = Number(getPrefs().volume ?? 1);
     return Number.isFinite(saved) ? Math.min(1, Math.max(0, saved)) : 1;
   });
   const [muted, setMuted] = useState(() => {
+    if (IS_MOBILE) return false;
     const saved = Number(getPrefs().volume ?? 1);
     return Number.isFinite(saved) && saved === 0;
   });
@@ -209,6 +228,14 @@ export default function PlayerModal({
   const [prefs, setPrefs] = useState(() => getPrefs());
   const [fitMode, setFitMode] = useState(() => getSeriesFitMode(drama.series_id));
   const [pinned, setPinned] = useState(false);
+  const [desktopPip, setDesktopPip] = useState(false);
+  const desktopPipRef = useRef(false);
+  desktopPipRef.current = desktopPip;
+  const [pipControlsVisible, setPipControlsVisible] = useState(false);
+  const pipHoverRef = useRef(false);
+  const pipHideTimerRef = useRef(null);
+  const pipDragStartRef = useRef(null);
+  const pipDraggedRef = useRef(false);
   const [isPlaying, setIsPlaying] = useState(true);
   const [rotatingFp, setRotatingFp] = useState(false);
   const [loopSingle, setLoopSingle] = useState(false);
@@ -235,11 +262,11 @@ export default function PlayerModal({
       firstFsEffectRef.current = false;
       return;
     }
-    // 全屏状态切换会导致舞台宽度突变，清理旧行程弹幕并重置轨道时钟避免视觉重叠
+    // 全屏或桌面画中画状态切换会导致舞台宽度突变，清理旧行程弹幕并重置轨道时钟避免视觉重叠
     danmakuTracksRef.current = [];
     danmakuClockRef.current.reset(!videoRef.current?.paused);
     setActiveDanmaku([]);
-  }, [effectiveFullscreen]);
+  }, [effectiveFullscreen, desktopPip]);
 
   const videoRef = useRef(null);
   const stageRef = useRef(null);
@@ -256,6 +283,13 @@ export default function PlayerModal({
   const lastVolumeRef = useRef(volume > 0 ? volume : 0.8);
   const volumeRef = useRef(volume);
   const mutedRef = useRef(muted);
+  const userMutedRef = useRef(muted);
+  const audioHealMetaRef = useRef({ count: 0, resetAt: 0 });
+  const [nativePlaybackActive, setNativePlaybackActive] = useState(false);
+  const nativePlaybackActiveRef = useRef(false);
+  nativePlaybackActiveRef.current = nativePlaybackActive;
+  const [videoInstanceKey, setVideoInstanceKey] = useState(0);
+  const epSwitchCountRef = useRef(0);
   volumeRef.current = volume;
   mutedRef.current = muted;
   const brightnessRef = useRef(brightness);
@@ -263,9 +297,11 @@ export default function PlayerModal({
   const nativeBrightnessTouchedRef = useRef(false);
   const touchGestureRef = useRef(null);
   const touchHudTimerRef = useRef(null);
+  const speedRecheckTimerRef = useRef(null);
   const lastTouchGestureAtRef = useRef(0);
   const epLoadSeqRef = useRef(0);
   const autoLaunchNativeRef = useRef(false);
+  const nativeLandscapeRef = useRef(false);
   const lastNativeVidRef = useRef('');
   const lastSaveRef = useRef(0);
   const pendingSeekRef = useRef(0);
@@ -282,6 +318,8 @@ export default function PlayerModal({
   const hevcPollTimerRef = useRef(null);
   const dlPollTimerRef = useRef(null);
   const effectiveSpeed = Math.min(MAX_SAFE_SPEED, tempSpeed || speed || 1);
+  const effectiveSpeedRef = useRef(effectiveSpeed);
+  effectiveSpeedRef.current = effectiveSpeed;
 
   const clearHideControlsTimer = useCallback(() => {
     if (hideControlsTimerRef.current) {
@@ -362,6 +400,10 @@ export default function PlayerModal({
 
   useEffect(() => {
     setAndroidImmersiveFullscreen(effectiveFullscreen);
+    if (!effectiveFullscreen && mobileLandscapeLock) {
+      setMobileLandscapeLock(false);
+      setAndroidOrientation('auto');
+    }
     if (!effectiveFullscreen && !cleanScreen) {
       setControlsVisible(true);
       clearHideControlsTimer();
@@ -369,17 +411,24 @@ export default function PlayerModal({
       setControlsVisible(true);
       scheduleHideControls();
     }
-  }, [effectiveFullscreen, cleanScreen, minimized, scheduleHideControls, clearHideControlsTimer]);
+  }, [effectiveFullscreen, cleanScreen, minimized, mobileLandscapeLock, scheduleHideControls, clearHideControlsTimer]);
 
   // 组件卸载时显式恢复系统栏、屏幕亮度并释放 <video> 解码器管线，杜绝安卓反复播放返回后白屏
   useEffect(() => {
     return () => {
       setAndroidImmersiveFullscreen(false);
+      setAndroidOrientation('auto');
       if (nativeBrightnessTouchedRef.current) {
         setAndroidScreenBrightness(-1);
         nativeBrightnessTouchedRef.current = false;
       }
       if (touchHudTimerRef.current) clearTimeout(touchHudTimerRef.current);
+      if (speedRecheckTimerRef.current) clearTimeout(speedRecheckTimerRef.current);
+      if (pipHideTimerRef.current) clearTimeout(pipHideTimerRef.current);
+      if (desktopPipRef.current) {
+        desktopPipRef.current = false;
+        exitDesktopPip().catch(() => {});
+      }
       const v = videoRef.current;
       if (v) {
         try {
@@ -440,6 +489,7 @@ export default function PlayerModal({
   const applyVolume = useCallback((nextVal, { toast = false, persist = true } = {}) => {
     const clamped = Math.min(1, Math.max(0, Math.round((Number(nextVal) || 0) * 100) / 100));
     if (clamped > 0) lastVolumeRef.current = clamped;
+    userMutedRef.current = clamped === 0;
     const v = videoRef.current;
     if (v) {
       v.volume = clamped;
@@ -447,7 +497,7 @@ export default function PlayerModal({
     }
     setVolume(clamped);
     setMuted(clamped === 0);
-    if (persist) {
+    if (persist && (!IS_MOBILE || clamped > 0)) {
       savePrefs({ volume: clamped });
     }
     if (toast) {
@@ -455,6 +505,46 @@ export default function PlayerModal({
     }
     return clamped;
   }, [showToast]);
+
+  const ensureAudioActive = useCallback((videoEl) => {
+    if (!videoEl || userMutedRef.current) return;
+    const targetVol = volumeRef.current > 0 ? volumeRef.current : (lastVolumeRef.current || 1);
+    if (videoEl.muted || videoEl.volume === 0) {
+      try {
+        videoEl.muted = false;
+        videoEl.volume = targetVol;
+      } catch {}
+    }
+    if (isNativePlayerAvailable()) {
+      requestAndroidAudioFocus();
+    }
+  }, []);
+
+  // 前台切回或窗口重获焦点时，自动恢复可能被系统打断的音频焦点与音量
+  useEffect(() => {
+    const onRestoreAudio = () => {
+      if (document.visibilityState === 'hidden') return;
+      const v = videoRef.current;
+      if (v && !v.paused && !nativePlaybackActiveRef.current) {
+        ensureAudioActive(v);
+      }
+    };
+    document.addEventListener('visibilitychange', onRestoreAudio);
+    window.addEventListener('focus', onRestoreAudio);
+    return () => {
+      document.removeEventListener('visibilitychange', onRestoreAudio);
+      window.removeEventListener('focus', onRestoreAudio);
+    };
+  }, [ensureAudioActive]);
+
+  // 播放中同步 Android 竖屏常亮，避免长时间看剧熄屏导致音频中断
+  useEffect(() => {
+    const active = Boolean(isPlaying && playUrl && !minimized && !nativePlaybackActive);
+    setAndroidKeepScreenOn(active);
+    return () => {
+      setAndroidKeepScreenOn(false);
+    };
+  }, [isPlaying, playUrl, minimized, nativePlaybackActive]);
 
   const applyBrightness = useCallback((nextVal) => {
     const clamped = Math.min(1, Math.max(0.15, Math.round((Number(nextVal) || 0) * 100) / 100));
@@ -667,6 +757,22 @@ export default function PlayerModal({
   const loadEpisode = useCallback(async (seriesId, ep, seekTo = 0, seekTail = false, overrideQuality = null) => {
     const loadSeq = ++epLoadSeqRef.current;
     const reqQuality = overrideQuality || videoQuality || 'auto';
+    // 切集前先暂停旧流，防止后台残留音轨或与新集抢占解码器
+    if (videoRef.current && !videoRef.current.paused) {
+      try {
+        videoRef.current.pause();
+      } catch {}
+    }
+    if (isNativePlayerAvailable() && autoLaunchNativeRef.current) {
+      nativePlaybackActiveRef.current = true;
+      setNativePlaybackActive(true);
+    } else if (IS_MOBILE && !nativePlaybackActiveRef.current && !desktopPipRef.current) {
+      epSwitchCountRef.current += 1;
+      if (epSwitchCountRef.current >= 8) {
+        epSwitchCountRef.current = 0;
+        setVideoInstanceKey((k) => k + 1);
+      }
+    }
     setCurrentEp(ep);
     setPlayMeta(null);
     setError('');
@@ -1080,6 +1186,51 @@ export default function PlayerModal({
     return () => stage.removeEventListener('wheel', onWheel);
   }, [minimized, applyVolume]);
 
+  const pipTitleText = useMemo(() => {
+    const base = detail?.series_title || drama.series_title || '红果极速版';
+    return currentEp ? `${base} · 第 ${currentEp.index} 集` : base;
+  }, [detail?.series_title, drama.series_title, currentEp]);
+
+  const clearPipHideTimer = useCallback(() => {
+    if (pipHideTimerRef.current) {
+      clearTimeout(pipHideTimerRef.current);
+      pipHideTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleHidePipControls = useCallback(
+    (delay = 300) => {
+      clearPipHideTimer();
+      pipHideTimerRef.current = setTimeout(() => {
+        if (!pipHoverRef.current) {
+          setPipControlsVisible(false);
+        }
+      }, delay);
+    },
+    [clearPipHideTimer]
+  );
+
+  const exitDesktopPipMode = useCallback(async () => {
+    if (!desktopPipRef.current) return;
+    clearPipHideTimer();
+    desktopPipRef.current = false;
+    setDesktopPip(false);
+    setPipControlsVisible(false);
+    await exitDesktopPip().catch(() => {});
+  }, [clearPipHideTimer]);
+
+  const handleClosePlayer = useCallback(async () => {
+    if (desktopPipRef.current) {
+      await exitDesktopPipMode();
+    }
+    onClose();
+  }, [exitDesktopPipMode, onClose]);
+
+  useEffect(() => {
+    if (!desktopPip) return;
+    updateDesktopPipTitle(`${pipTitleText} - 红果极速版`);
+  }, [desktopPip, pipTitleText]);
+
   // 快捷键支持（捕获阶段防止 Space 在 video/button 焦点上双触发；适配笔记本无 PageUp/PageDown：[/]、N/P、Shift+←/→ 切换上下集）
   useEffect(() => {
     const onKey = (e) => {
@@ -1089,6 +1240,10 @@ export default function PlayerModal({
       const v = videoRef.current;
 
       if (e.key === 'Escape') {
+        if (desktopPip) {
+          exitDesktopPipMode();
+          return;
+        }
         if (shortcutHelpOpen || volumePopoverOpen) {
           setShortcutHelpOpen(false);
           setVolumePopoverOpen(false);
@@ -1107,7 +1262,7 @@ export default function PlayerModal({
           exitFn?.call(document)?.catch?.(() => {});
           return;
         }
-        onClose();
+        handleClosePlayer();
         return;
       }
       if (e.key === '?' || (e.shiftKey && e.key === '/')) {
@@ -1192,13 +1347,15 @@ export default function PlayerModal({
         changeSpeed(next);
         showToast(`倍速 ${next}x`);
       } else if (e.key.toLowerCase() === 'f') {
-        toggleFullscreen();
+        if (desktopPip) exitDesktopPipMode();
+        else toggleFullscreen();
       } else if (e.key === 'Enter' && !e.repeat) {
         const interactive = tag === 'button' || tag === 'a';
         if (e.altKey || !interactive) {
           e.preventDefault();
           e.stopPropagation();
-          toggleFullscreen();
+          if (desktopPip) exitDesktopPipMode();
+          else toggleFullscreen();
         }
       }
     };
@@ -1235,7 +1392,7 @@ export default function PlayerModal({
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('keyup', onKeyUp, true);
     };
-  }, [onClose, showToast, cleanScreen, detail, currentEp, loadEpisode, speed, changeSpeed, minimized, toggleFullscreen, handlePlayPrevEp, handlePlayNextEp, togglePlayPause, effectiveFullscreen, pseudoFullscreen, revealControls, shortcutHelpOpen, volumePopoverOpen, applyVolume]);
+  }, [handleClosePlayer, showToast, cleanScreen, detail, currentEp, loadEpisode, speed, changeSpeed, minimized, desktopPip, exitDesktopPipMode, toggleFullscreen, handlePlayPrevEp, handlePlayNextEp, togglePlayPause, effectiveFullscreen, pseudoFullscreen, revealControls, shortcutHelpOpen, volumePopoverOpen, applyVolume]);
 
   const toggleFitMode = () => {
     const next = fitMode === 'contain' ? 'cover' : 'contain';
@@ -1245,6 +1402,36 @@ export default function PlayerModal({
 
   const togglePiP = async () => {
     const v = videoRef.current;
+    if (isDesktopTauri()) {
+      if (desktopPipRef.current) {
+        await exitDesktopPipMode();
+        return;
+      }
+      if (!v) return;
+      try {
+        setMinimized(false);
+        setCleanScreen(false);
+        setPseudoFullscreen(false);
+        setVideoMenu(null);
+        setVolumePopoverOpen(false);
+        setShortcutHelpOpen(false);
+        const entered = await enterDesktopPip({
+          videoWidth: v.videoWidth,
+          videoHeight: v.videoHeight,
+          title: `${pipTitleText} - 红果极速版`,
+          pinnedBefore: pinned,
+        });
+        if (entered) {
+          desktopPipRef.current = true;
+          setDesktopPip(true);
+          setPipControlsVisible(true);
+          scheduleHidePipControls(2000);
+        }
+      } catch {
+        showToast('切换画中画失败');
+      }
+      return;
+    }
     if (!v || !document.pictureInPictureEnabled) {
       showToast('当前环境不支持画中画');
       return;
@@ -1456,14 +1643,16 @@ export default function PlayerModal({
 
   const restoreAudioAfterSeek = useCallback((videoEl, shouldResume = false) => {
     if (!videoEl) return;
-    if (!muted && volume > 0) {
-      if (videoEl.muted) videoEl.muted = false;
-      if (videoEl.volume === 0) videoEl.volume = volume;
+    if (!userMutedRef.current) {
+      ensureAudioActive(videoEl);
+    }
+    if (videoEl.playbackRate !== effectiveSpeed) {
+      videoEl.playbackRate = effectiveSpeed;
     }
     if (shouldResume && videoEl.paused) {
       videoEl.play().catch(() => {});
     }
-  }, [muted, volume]);
+  }, [ensureAudioActive, effectiveSpeed]);
 
   const computeSeekTime = useCallback((clientX) => {
     const bar = progressBarRef.current;
@@ -1530,12 +1719,15 @@ export default function PlayerModal({
     const v = videoRef.current;
     const startTime = Number(v?.currentTime ?? curTime) || 0;
     const dur = Number.isFinite(v?.duration) && v.duration > 0 ? v.duration : (Number(duration) || 0);
+    const sysVol = IS_MOBILE ? getAndroidMediaVolume() : null;
+    const useSystemVolume = sysVol !== null;
     touchGestureRef.current = {
       startX: t.clientX,
       startY: t.clientY,
       rect,
       startBrightness: brightnessRef.current,
-      startVolume: mutedRef.current ? 0 : volumeRef.current,
+      startVolume: useSystemVolume ? sysVol : (mutedRef.current ? 0 : volumeRef.current),
+      useSystemVolume,
       startTime,
       duration: dur,
       mode: null,
@@ -1574,8 +1766,14 @@ export default function PlayerModal({
     } else if (g.mode === 'volume') {
       const range = Math.max(180, g.rect.height * 0.65);
       const next = Math.min(1, Math.max(0, g.startVolume - dy / range));
-      const applied = applyVolume(next, { toast: false, persist: false });
-      setTouchGestureHud({ type: 'volume', value: applied });
+      if (g.useSystemVolume) {
+        const rounded = Math.round(next * 100) / 100;
+        setAndroidMediaVolume(rounded);
+        setTouchGestureHud({ type: 'volume', value: rounded });
+      } else if (!IS_IOS) {
+        const applied = applyVolume(next, { toast: false, persist: false });
+        setTouchGestureHud({ type: 'volume', value: applied });
+      }
     } else if (g.mode === 'seek') {
       const seekSpan = Math.min(Math.max(g.duration * 0.55, 45), 180);
       const delta = (dx / Math.max(240, g.rect.width)) * seekSpan;
@@ -1605,8 +1803,10 @@ export default function PlayerModal({
         restoreAudioAfterSeek(v, wasPlayingBeforeSeekRef.current);
       }
       setSeeking(false);
-    } else if (g.mode === 'volume') {
-      savePrefs({ volume: volumeRef.current });
+    } else if (g.mode === 'volume' && !g.useSystemVolume && !IS_IOS) {
+      if (!IS_MOBILE || volumeRef.current > 0) {
+        savePrefs({ volume: volumeRef.current });
+      }
     }
     scheduleHideTouchHud();
   }, [restoreAudioAfterSeek, scheduleHideTouchHud]);
@@ -1856,13 +2056,19 @@ export default function PlayerModal({
     const hasNext = idx >= 0 && detail.episodes ? idx < detail.episodes.length - 1 : false;
     const v = videoRef.current;
     const startSec = Number.isFinite(seekSec) ? seekSec : (v?.currentTime || 0);
+    nativePlaybackActiveRef.current = true;
+    setNativePlaybackActive(true);
     if (v) {
-      // 暂停并短暂卸载 src，彻底释放 OMX 硬件解码器，防止与 ExoPlayer 抢占触发 RESOURCES_RECLAIMED
+      // 暂停并短暂卸载 src，彻底释放 OMX 硬件解码器与音频焦点，防止与 ExoPlayer 抢占
       v.pause();
       v.removeAttribute('src');
       v.load();
     }
     lastNativeVidRef.current = ep.vid;
+    const isNowLandscape =
+      nativeLandscapeRef.current ||
+      mobileLandscapeLock ||
+      (typeof window !== 'undefined' && window.innerWidth > window.innerHeight);
     return openNativePlayer({
       url: targetUrl,
       title: detail.series_title || drama.series_title,
@@ -1872,13 +2078,17 @@ export default function PlayerModal({
       fitMode,
       hasPrev,
       hasNext,
+      landscape: isNowLandscape,
     });
-  }, [playUrl, currentEp, detail, drama.series_title, effectiveSpeed, fitMode]);
+  }, [playUrl, currentEp, detail, drama.series_title, effectiveSpeed, fitMode, mobileLandscapeLock]);
 
   useEffect(() => {
     if (!isNativePlayerAvailable()) return undefined;
     return subscribeNativePlayerEvent((evt) => {
       if (!evt || !detail || !currentEp) return;
+      if (typeof evt.landscape === 'boolean') {
+        nativeLandscapeRef.current = evt.landscape;
+      }
       const pos = Number(evt.positionSec) || 0;
       if (evt.speed && Number(evt.speed) >= 0.75 && Number(evt.speed) <= 3) {
         changeSpeed(Number(evt.speed));
@@ -1904,15 +2114,25 @@ export default function PlayerModal({
       const idx = detail.episodes?.findIndex((e) => e.vid === currentEp.vid) ?? -1;
       if (evt.action === 'prev' && idx > 0) {
         autoLaunchNativeRef.current = true;
+        nativePlaybackActiveRef.current = true;
+        setNativePlaybackActive(true);
         loadEpisode(detail.series_id, detail.episodes[idx - 1], 0);
       } else if ((evt.action === 'next' || evt.action === 'ended') && idx >= 0 && idx < (detail.episodes?.length || 0) - 1) {
         autoLaunchNativeRef.current = true;
+        nativePlaybackActiveRef.current = true;
+        setNativePlaybackActive(true);
         loadEpisode(detail.series_id, detail.episodes[idx + 1], 0);
       } else if (evt.action === 'ended') {
         autoLaunchNativeRef.current = false;
+        nativePlaybackActiveRef.current = false;
+        setNativePlaybackActive(false);
+        setAndroidOrientation('auto');
         handleEnded();
       } else {
         autoLaunchNativeRef.current = false;
+        nativePlaybackActiveRef.current = false;
+        setNativePlaybackActive(false);
+        setAndroidOrientation('auto');
         // 恢复 WebView 视频地址（不自动抢播，避免再次冲突）
         if (videoRef.current && playUrl && !videoRef.current.getAttribute('src')) {
           videoRef.current.setAttribute('src', playUrl);
@@ -1958,14 +2178,18 @@ export default function PlayerModal({
   return (
     <div
       className={
-        minimized
+        desktopPip
+          ? 'fixed inset-0 z-50 flex flex-col overflow-hidden bg-black text-zinc-100 select-none'
+          : minimized
           ? 'fixed bottom-[calc(env(safe-area-inset-bottom,0px)+72px)] right-3 z-50 w-[308px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-white/15 bg-zinc-950/95 shadow-2xl shadow-black/80 backdrop-blur-md transition-all sm:w-[348px] md:bottom-5 md:right-5'
           : 'fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-0 backdrop-blur-xl sm:p-4'
       }
     >
       <div
         className={
-          minimized
+          desktopPip
+            ? 'relative flex h-full w-full flex-col overflow-hidden bg-black text-zinc-100'
+            : minimized
             ? 'flex aspect-video w-full flex-col overflow-hidden bg-zinc-950 text-zinc-100'
             : 'safe-pt safe-pb flex h-full w-full max-w-[1280px] flex-col overflow-hidden border-0 border-white/10 bg-zinc-950 text-zinc-100 shadow-2xl shadow-black/80 sm:h-[92vh] sm:rounded-2xl sm:border md:flex-row'
         }
@@ -1973,27 +2197,46 @@ export default function PlayerModal({
         {/* 左侧沉浸式播放舞台 */}
         <div
           ref={stageRef}
+          onMouseEnter={() => {
+            if (desktopPip) {
+              pipHoverRef.current = true;
+              clearPipHideTimer();
+              setPipControlsVisible(true);
+            }
+          }}
+          onMouseLeave={() => {
+            if (desktopPip) {
+              pipHoverRef.current = false;
+              scheduleHidePipControls(300);
+            }
+          }}
           onMouseMove={() => {
+            if (desktopPip) {
+              pipHoverRef.current = true;
+              clearPipHideTimer();
+              if (!pipControlsVisible) setPipControlsVisible(true);
+              return;
+            }
             if ((effectiveFullscreen || cleanScreen) && !minimized) revealControls();
           }}
           onPointerDown={() => {
-            if ((effectiveFullscreen || cleanScreen) && !minimized) revealControls();
+            if ((effectiveFullscreen || cleanScreen) && !minimized && !desktopPip) revealControls();
           }}
           onContextMenu={(e) => {
             if (minimized) return;
             e.preventDefault();
             e.stopPropagation();
-            if (effectiveFullscreen || cleanScreen) revealControls();
+            if ((effectiveFullscreen || cleanScreen) && !desktopPip) revealControls();
             setVideoMenu({ x: e.clientX, y: e.clientY });
           }}
-          className={`flex flex-col overflow-hidden bg-zinc-950 ${
-            pseudoFullscreen ? 'fixed inset-0 z-[90] h-[100dvh] w-screen bg-black' : 'relative flex-1'
+          className={`flex flex-col overflow-hidden ${desktopPip ? 'relative flex-1 bg-black' : 'bg-zinc-950'} ${
+            !desktopPip && pseudoFullscreen ? 'fixed inset-0 z-[90] h-[100dvh] w-screen bg-black' : 'relative flex-1'
           } ${
-            effectiveFullscreen && !cleanScreen && !controlsVisible ? 'cursor-none' : ''
+            !desktopPip && effectiveFullscreen && !cleanScreen && !controlsVisible ? 'cursor-none' : ''
           }`}
         >
           {/* 柔和封面环境光底图：消除竖屏短剧左右纯黑死边 */}
-          {(drama.cover || detail?.cover) && (
+          {!desktopPip && (drama.cover || detail?.cover) && (
             <img
               src={drama.cover || detail?.cover}
               alt=""
@@ -2002,9 +2245,11 @@ export default function PlayerModal({
               className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-25 blur-3xl"
             />
           )}
-          <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/70 via-black/35 to-black/80" />
+          {!desktopPip && (
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/70 via-black/35 to-black/80" />
+          )}
 
-          {!cleanScreen && !minimized && (
+          {!cleanScreen && !minimized && !desktopPip && (
           <div
             onMouseEnter={() => {
               hoveringControlsRef.current = true;
@@ -2077,6 +2322,24 @@ export default function PlayerModal({
                 <Monitor className="h-3 w-3" />
                 <span className="hidden sm:inline">{fitMode === 'cover' ? '铺满' : '适应'}</span>
               </button>
+              {IS_MOBILE && isNativePlayerAvailable() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !mobileLandscapeLock;
+                    setMobileLandscapeLock(next);
+                    nativeLandscapeRef.current = next;
+                    setAndroidOrientation(next ? 'landscape' : 'portrait');
+                    showToast(next ? '已锁定横屏' : '已切换竖屏');
+                  }}
+                  className={`inline-flex h-7 items-center justify-center rounded px-2 text-[11px] leading-none transition-colors ${
+                    mobileLandscapeLock ? 'bg-primary/35 text-rose-100' : 'bg-white/10 text-white/80 hover:bg-white/20'
+                  }`}
+                  title={mobileLandscapeLock ? '切换竖屏' : '锁定横屏'}
+                >
+                  {mobileLandscapeLock ? '竖屏' : '横屏'}
+                </button>
+              )}
               <button
                 onClick={() => setCastModalOpen(true)}
                 className={`inline-flex h-7 w-7 items-center justify-center rounded transition-colors ${
@@ -2139,7 +2402,7 @@ export default function PlayerModal({
                 <Minimize2 className="h-3.5 w-3.5" />
               </button>
               <button
-                onClick={onClose}
+                onClick={handleClosePlayer}
                 className="inline-flex h-7 w-7 items-center justify-center rounded bg-white/10 text-white/80 hover:bg-white/20 md:hidden"
                 title="关闭"
               >
@@ -2149,7 +2412,7 @@ export default function PlayerModal({
           </div>
           )}
 
-          {cleanScreen && !minimized && (
+          {cleanScreen && !minimized && !desktopPip && (
             <button
               type="button"
               onClick={() => {
@@ -2187,7 +2450,7 @@ export default function PlayerModal({
             </div>
           )}
 
-          {castSession && !minimized && (
+          {castSession && !minimized && !desktopPip && (
             <div className="absolute inset-x-3 top-14 z-30 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-zinc-950/90 px-3 py-2 text-xs text-white shadow-xl backdrop-blur-md">
               <div className="flex min-w-0 items-center gap-2">
                 <Cast className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
@@ -2233,7 +2496,7 @@ export default function PlayerModal({
             </div>
           )}
 
-          {autoNextDrama && !minimized && (
+          {autoNextDrama && !minimized && !desktopPip && (
             <div className="absolute bottom-16 left-1/2 z-40 flex max-w-[92%] -translate-x-1/2 items-center gap-3 rounded-xl border border-white/15 bg-zinc-900/95 px-4 py-2.5 text-xs text-white shadow-2xl backdrop-blur-md">
               <div className="min-w-0">
                 <p className="truncate font-medium text-white">{autoNextDrama.label}</p>
@@ -2268,19 +2531,46 @@ export default function PlayerModal({
             className="relative flex flex-1 touch-none items-center justify-center overflow-hidden"
           >
             <EnhanceSvgFilters />
-            {/* 常驻 <video> 元素（不设 key={playUrl}，切集不卸载），确保全屏与画中画跨集不断开 */}
+            {/* 常驻 <video> 元素（桌面端 key 恒为 0 保证全屏与画中画跨集不断开；移动端每 8 集定期重建回收旧音轨与解码器） */}
             <video
+              key={videoInstanceKey}
               ref={videoRef}
-              src={playUrl || undefined}
+              src={nativePlaybackActive ? undefined : (playUrl || undefined)}
               crossOrigin="anonymous"
               preload="auto"
               autoPlay
               loop={loopSingle}
               playsInline
               style={videoCssFilter !== 'none' ? { filter: videoCssFilter } : undefined}
+              onMouseDown={(e) => {
+                if (!desktopPip || e.button !== 0) return;
+                pipDragStartRef.current = { x: e.clientX, y: e.clientY };
+                pipDraggedRef.current = false;
+              }}
+              onMouseMove={(e) => {
+                if (!desktopPip || !pipDragStartRef.current) return;
+                if ((e.buttons & 1) === 0) {
+                  pipDragStartRef.current = null;
+                  return;
+                }
+                const dx = Math.abs(e.clientX - pipDragStartRef.current.x);
+                const dy = Math.abs(e.clientY - pipDragStartRef.current.y);
+                if (dx > 4 || dy > 4) {
+                  pipDragStartRef.current = null;
+                  pipDraggedRef.current = true;
+                  startDesktopWindowDrag();
+                }
+              }}
+              onMouseUp={() => {
+                if (desktopPip) pipDragStartRef.current = null;
+              }}
               onClick={() => {
+                if (desktopPip && pipDraggedRef.current) {
+                  pipDraggedRef.current = false;
+                  return;
+                }
                 if (Date.now() - lastTouchGestureAtRef.current < 300) return;
-                if (minimized) {
+                if (minimized || desktopPip) {
                   togglePlayPause();
                   return;
                 }
@@ -2298,12 +2588,28 @@ export default function PlayerModal({
                   clearTimeout(clickPlayTimerRef.current);
                   clickPlayTimerRef.current = null;
                 }
-                if (minimized) setMinimized(false);
+                if (desktopPip) exitDesktopPipMode();
+                else if (minimized) setMinimized(false);
                 else toggleFullscreen();
               }}
               onVolumeChange={(e) => {
-                setVolume(e.currentTarget.volume);
-                setMuted(e.currentTarget.muted || e.currentTarget.volume === 0);
+                const v = e.currentTarget;
+                if (userMutedRef.current) return;
+                if (v.muted || v.volume === 0) {
+                  if (!v.paused) {
+                    const now = Date.now();
+                    if (now > audioHealMetaRef.current.resetAt) {
+                      audioHealMetaRef.current = { count: 0, resetAt: now + 2000 };
+                    }
+                    if (audioHealMetaRef.current.count < 3) {
+                      audioHealMetaRef.current.count += 1;
+                      ensureAudioActive(v);
+                    }
+                  }
+                  return;
+                }
+                setVolume(v.volume);
+                setMuted(false);
               }}
               onProgress={(e) => {
                 const v = e.currentTarget;
@@ -2316,8 +2622,23 @@ export default function PlayerModal({
                 setVideoError('');
                 danmakuClockRef.current.resume();
               }}
-              onPlaying={() => {
+              onPlaying={(e) => {
                 danmakuClockRef.current.resume();
+                ensureAudioActive(e.currentTarget);
+                const vEl = e.currentTarget;
+                const target = effectiveSpeedRef.current;
+                if (vEl.defaultPlaybackRate !== target) vEl.defaultPlaybackRate = target;
+                if (vEl.playbackRate !== target) vEl.playbackRate = target;
+                if (speedRecheckTimerRef.current) clearTimeout(speedRecheckTimerRef.current);
+                speedRecheckTimerRef.current = setTimeout(() => {
+                  speedRecheckTimerRef.current = null;
+                  const cur = videoRef.current;
+                  const expected = effectiveSpeedRef.current;
+                  if (cur && !cur.paused && Math.abs(cur.playbackRate - expected) > 0.01) {
+                    cur.defaultPlaybackRate = expected;
+                    cur.playbackRate = expected;
+                  }
+                }, 400);
               }}
               onWaiting={() => {
                 danmakuClockRef.current.pause();
@@ -2332,11 +2653,14 @@ export default function PlayerModal({
                 setDuration(dur);
                 setCurTime(e.currentTarget.currentTime || 0);
                 lastUiTimeRef.current = e.currentTarget.currentTime || 0;
-                const savedVol = mutedRef.current ? 0 : volumeRef.current;
+                const savedVol = userMutedRef.current ? 0 : (volumeRef.current > 0 ? volumeRef.current : (lastVolumeRef.current || 1));
                 e.currentTarget.volume = savedVol;
-                e.currentTarget.muted = savedVol === 0;
+                e.currentTarget.muted = userMutedRef.current;
                 setVolume(savedVol);
-                setMuted(savedVol === 0);
+                setMuted(userMutedRef.current);
+                if (!userMutedRef.current) {
+                  ensureAudioActive(e.currentTarget);
+                }
                 if (pendingSeekTailRef.current && dur > 6) {
                   e.currentTarget.currentTime = Math.max(0, dur - 5);
                   pendingSeekTailRef.current = false;
@@ -2353,7 +2677,8 @@ export default function PlayerModal({
                 }
                 scheduleHevcCheck();
               }}
-              onCanPlay={() => {
+              onCanPlay={(e) => {
+                ensureAudioActive(e.currentTarget);
                 scheduleHevcCheck();
               }}
               onError={(e) => {
@@ -2445,8 +2770,8 @@ export default function PlayerModal({
                     {onOpenDiagnostics && (
                       <button
                         type="button"
-                        onClick={() => {
-                          onClose();
+                        onClick={async () => {
+                          await handleClosePlayer();
                           onOpenDiagnostics();
                         }}
                         className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 text-xs text-white hover:bg-white/20"
@@ -2717,7 +3042,273 @@ export default function PlayerModal({
             ) : null}
           </div>
 
-          {minimized && (
+          {desktopPip && (
+            <>
+              {/* 顶部极简悬浮标题栏：真实剧名集数 + 应用图标 + 最小化/返回主窗口/关闭 */}
+              <div
+                className={`absolute inset-x-0 top-0 z-40 flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/55 to-transparent px-2.5 pb-4 pt-2 text-white transition-opacity duration-200 ${
+                  pipControlsVisible || seeking || !isPlaying
+                    ? 'pointer-events-auto opacity-100'
+                    : 'pointer-events-none opacity-0'
+                }`}
+              >
+                <div
+                  data-tauri-drag-region
+                  onMouseDown={(e) => {
+                    if (e.button === 0) startDesktopWindowDrag();
+                  }}
+                  onDoubleClick={() => exitDesktopPipMode()}
+                  className="flex min-w-0 flex-1 cursor-grab items-center gap-1.5 active:cursor-grabbing"
+                  title={pipTitleText}
+                >
+                  <img
+                    src="/favicon.svg"
+                    alt=""
+                    draggable={false}
+                    className="pointer-events-none h-4 w-4 shrink-0 rounded"
+                  />
+                  <span className="pointer-events-none truncate text-[12px] font-medium drop-shadow">
+                    {pipTitleText}
+                  </span>
+                </div>
+                <div
+                  className="flex shrink-0 items-center gap-0.5"
+                  onMouseDown={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    onClick={minimizeDesktopWindow}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-white/85 transition-colors hover:bg-white/20 hover:text-white"
+                    title="最小化"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={exitDesktopPipMode}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-white/85 transition-colors hover:bg-white/20 hover:text-white"
+                    title="返回主窗口 (Esc)"
+                  >
+                    <Maximize2 className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClosePlayer}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-white/85 transition-colors hover:bg-red-500/85 hover:text-white"
+                    title="关闭播放"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* 中央悬浮播控：快退 10s / 播放暂停 / 快进 10s */}
+              <div
+                className={`pointer-events-none absolute inset-0 z-30 flex items-center justify-center gap-4 transition-opacity duration-200 ${
+                  pipControlsVisible || (!isPlaying && !prefs.hidePauseCenterIcon) ? 'opacity-100' : 'opacity-0'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (videoRef.current) {
+                      videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 10);
+                    }
+                  }}
+                  className={`inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-colors hover:bg-black/75 ${
+                    pipControlsVisible || (!isPlaying && !prefs.hidePauseCenterIcon) ? 'pointer-events-auto' : 'pointer-events-none'
+                  }`}
+                  title="快退 10 秒"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    togglePlayPause();
+                  }}
+                  className={`inline-flex h-11 w-11 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-sm transition-colors hover:bg-black/80 ${
+                    pipControlsVisible || (!isPlaying && !prefs.hidePauseCenterIcon) ? 'pointer-events-auto' : 'pointer-events-none'
+                  }`}
+                  title={isPlaying ? '暂停 (Space)' : '播放 (Space)'}
+                >
+                  {isPlaying ? (
+                    <Pause className="h-5 w-5" />
+                  ) : (
+                    <Play className="h-5 w-5 translate-x-0.5 fill-current" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (videoRef.current) {
+                      videoRef.current.currentTime = Math.min(
+                        videoRef.current.duration || 99999,
+                        videoRef.current.currentTime + 10
+                      );
+                    }
+                  }}
+                  className={`inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-colors hover:bg-black/75 ${
+                    pipControlsVisible || (!isPlaying && !prefs.hidePauseCenterIcon) ? 'pointer-events-auto' : 'pointer-events-none'
+                  }`}
+                  title="快进 10 秒"
+                >
+                  <RotateCw className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* 底部极简悬浮进度与常用控制 */}
+              <div
+                className={`absolute inset-x-0 bottom-0 z-40 flex flex-col bg-gradient-to-t from-black/85 via-black/55 to-transparent px-2.5 pb-2 pt-5 text-[10px] text-white/85 transition-opacity duration-200 ${
+                  pipControlsVisible || seeking || !isPlaying
+                    ? 'pointer-events-auto opacity-100'
+                    : 'pointer-events-none opacity-0'
+                }`}
+              >
+                <div
+                  ref={progressBarRef}
+                  className="group relative flex h-3 w-full cursor-pointer touch-none items-center"
+                  onPointerDown={(e) => {
+                    const v = videoRef.current;
+                    if (!v || !duration) return;
+                    e.stopPropagation();
+                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                    wasPlayingBeforeSeekRef.current = !v.paused;
+                    const nextTime = computeSeekTime(e.clientX);
+                    setSeeking(true);
+                    setSeekPreviewTime(nextTime);
+                  }}
+                  onPointerMove={(e) => {
+                    if (!seeking || !duration) return;
+                    setSeekPreviewTime(computeSeekTime(e.clientX));
+                  }}
+                  onPointerUp={(e) => {
+                    const v = videoRef.current;
+                    if (!seeking || !v || !duration) return;
+                    const nextTime = computeSeekTime(e.clientX);
+                    v.currentTime = nextTime;
+                    lastUiTimeRef.current = nextTime;
+                    setCurTime(nextTime);
+                    setSeeking(false);
+                    restoreAudioAfterSeek(v, wasPlayingBeforeSeekRef.current);
+                    e.currentTarget.releasePointerCapture?.(e.pointerId);
+                  }}
+                  onPointerCancel={() => {
+                    setSeeking(false);
+                  }}
+                >
+                  <div className="relative h-1 w-full overflow-visible rounded-full bg-white/25 transition-all group-hover:h-1.5">
+                    <div
+                      className="absolute inset-y-0 left-0 rounded-full bg-white/35"
+                      style={{ width: `${duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0}%` }}
+                    />
+                    <div
+                      className="absolute inset-y-0 left-0 rounded-full bg-primary"
+                      style={{
+                        width: `${duration > 0 ? Math.min(100, ((seeking ? seekPreviewTime : curTime) / duration) * 100) : 0}%`,
+                      }}
+                    >
+                      <span
+                        className={`absolute right-0 top-1/2 h-2.5 w-2.5 -translate-y-1/2 translate-x-1/2 rounded-full bg-white shadow transition-opacity ${
+                          seeking ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                        }`}
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2">
+                  <span className="shrink-0 tabular-nums text-[10.5px] text-white/90 drop-shadow">
+                    {formatClock(seeking ? seekPreviewTime : curTime)} / {formatClock(duration)}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={handlePlayPrevEp}
+                      disabled={!hasPrevEp}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-white/85 hover:bg-white/20 disabled:opacity-35"
+                      title="上一集 ([)"
+                    >
+                      <SkipBack className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePlayNextEp}
+                      disabled={!hasNextEp}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-white/85 hover:bg-white/20 disabled:opacity-35"
+                      title="下一集 (])"
+                    >
+                      <SkipForward className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleFitMode}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-white/85 hover:bg-white/20"
+                      title={fitMode === 'cover' ? '切换为适应窗口' : '切换为画面铺满'}
+                    >
+                      <Monitor className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (muted || volume === 0) {
+                          applyVolume(lastVolumeRef.current > 0 ? lastVolumeRef.current : 0.8);
+                        } else {
+                          applyVolume(0);
+                        }
+                      }}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-white/85 hover:bg-white/20"
+                      title={muted || volume === 0 ? '取消静音' : '静音'}
+                    >
+                      {muted || volume === 0 ? (
+                        <VolumeX className="h-3.5 w-3.5" />
+                      ) : (
+                        <Volume2 className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* 四边与四角隐形拉伸手柄：支持无边框迷你小窗自由缩放 */}
+              <div
+                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); startDesktopWindowResize('North'); }}
+                className="fixed inset-x-2.5 top-0 z-50 h-1 cursor-n-resize"
+              />
+              <div
+                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); startDesktopWindowResize('South'); }}
+                className="fixed inset-x-2.5 bottom-0 z-50 h-1 cursor-s-resize"
+              />
+              <div
+                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); startDesktopWindowResize('West'); }}
+                className="fixed inset-y-2.5 left-0 z-50 w-1 cursor-w-resize"
+              />
+              <div
+                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); startDesktopWindowResize('East'); }}
+                className="fixed inset-y-2.5 right-0 z-50 w-1 cursor-e-resize"
+              />
+              <div
+                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); startDesktopWindowResize('NorthWest'); }}
+                className="fixed left-0 top-0 z-50 h-2.5 w-2.5 cursor-nw-resize"
+              />
+              <div
+                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); startDesktopWindowResize('NorthEast'); }}
+                className="fixed right-0 top-0 z-50 h-2.5 w-2.5 cursor-ne-resize"
+              />
+              <div
+                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); startDesktopWindowResize('SouthWest'); }}
+                className="fixed bottom-0 left-0 z-50 h-2.5 w-2.5 cursor-sw-resize"
+              />
+              <div
+                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); startDesktopWindowResize('SouthEast'); }}
+                className="fixed bottom-0 right-0 z-50 h-2.5 w-2.5 cursor-se-resize"
+              />
+            </>
+          )}
+
+          {minimized && !desktopPip && (
             <div className="flex shrink-0 items-center justify-between gap-2 border-t border-white/10 bg-zinc-950/95 px-2.5 py-2 text-white">
               <div
                 onClick={() => setMinimized(false)}
@@ -2770,7 +3361,7 @@ export default function PlayerModal({
                 </button>
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={handleClosePlayer}
                   className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/10 text-zinc-300 hover:bg-red-500/80 hover:text-white"
                   title="关闭播放"
                 >
@@ -2780,7 +3371,7 @@ export default function PlayerModal({
             </div>
           )}
 
-          {!cleanScreen && !minimized && (
+          {!cleanScreen && !minimized && !desktopPip && (
             <div
               onMouseEnter={() => {
                 hoveringControlsRef.current = true;
@@ -3145,9 +3736,9 @@ export default function PlayerModal({
             },
             { type: 'divider' },
             {
-              label: '画中画',
+              label: desktopPip ? '退出画中画' : '画中画',
               icon: PictureInPicture2,
-              disabled: !playUrl,
+              disabled: !playUrl && !desktopPip,
               onClick: togglePiP,
             },
             {
@@ -3180,7 +3771,7 @@ export default function PlayerModal({
         </div>
 
         {/* 右侧栏：统一深色影院主题（选集 / 简介 / 评论 / 弹幕） */}
-        {!cleanScreen && !minimized && (
+        {!cleanScreen && !minimized && !desktopPip && (
         <aside className="flex h-[44%] w-full shrink-0 flex-col border-t border-white/10 bg-zinc-900/95 text-zinc-100 md:h-auto md:w-[280px] md:border-l md:border-t-0 lg:w-[320px]">
           <div className="flex items-center justify-between border-b border-white/10 px-3 py-2.5">
             <div className="inline-flex items-center gap-0.5 rounded-lg border border-white/10 bg-black/40 p-0.5">
@@ -3216,7 +3807,7 @@ export default function PlayerModal({
                 <Minimize2 className="h-4 w-4" />
               </button>
               <button
-                onClick={onClose}
+                onClick={handleClosePlayer}
                 className="rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-white/10 hover:text-white"
                 title="关闭 (Esc)"
               >
